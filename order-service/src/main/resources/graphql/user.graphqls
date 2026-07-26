@@ -1,0 +1,14 @@
+enum Role {
+  BUYER
+  SELLER
+  ADMIN
+}
+
+type User {
+  id: ID!
+  email: String!
+  firstName: String!
+  lastName: String!
+  roles: [Role!]!
+  createdAt: String!
+}

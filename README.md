@@ -1,231 +1,526 @@
 # distributed-marketplace-platform
-Inspired by Amazon, this is a backend e-commerce marketplace, where buyers browse products, sellers manage listings, and orders are processed through an event-driven architecture.
+
+Backend e-commerce marketplace inspired by Amazon. Buyers browse products, manage carts, and place orders. Sellers manage storefronts and listings. Checkout runs through Kafka so inventory, payment, and order status stay in sync across 9 microservices.
 
 Developed by Phuong Khanh Tran (Jade Tran)
 
 ## Tech Stack
-- Java: main programming language
-- Spring Boot: backend framework for application services and dependency management
-- Spring Security: JWT-based authentication, authorization, and role-based access control
-- GraphQL: API layer for marketplace mutations and queries
-- Kafka: event publishing for order, payment, inventory, and review workflows with dead-letter queue support
-- Redis: in-memory cache used to accelerate product and cart lookups
-- MySQL: relational database for users, products, carts, cart items, orders, order items, payments, reviews, inventories, seller profiles, and notifications
-- AWS S3: object storage for product images
-- Docker: containerized local development environment
-- Kubernetes: local deployment manifests for distributed services
-- Flyway: database schema migrations
-- JUnit/Spring Boot Test: integration and end-to-end testing framework
 
-## Features
-### Authentication
-- User registration and login
-- JWT-based authentication
-- Role-based access: BUYER, SELLER, ADMIN
-- Only ADMIN and SELLER have access to modifying products and categories
+| Layer      | Tools                                                                           |
+| ---------- | ------------------------------------------------------------------------------- |
+| Language   | Java 21                                                                         |
+| Framework  | Spring Boot 3.5, Spring Security, Spring GraphQL, Spring Kafka, Spring Data JPA |
+| API        | GraphQL (per service) + REST `/internal/*` for service-to-service calls         |
+| Messaging  | Apache Kafka + shared event library (`shared-kafka-events`)                     |
+| Data       | MySQL (one database per service), Redis (catalog + cart cache)                  |
+| Storage    | AWS S3 (product images)                                                         |
+| Migrations | Flyway (each service owns its schema)                                           |
+| Auth       | JWT (issued by auth-service, validated locally in each service)                 |
+| Testing    | JUnit 5, Spring Boot Test, Embedded Kafka, H2 (in-process test services)        |
+| Deployment | Docker Compose, Kubernetes manifests (`k8s/`)                                   |
 
-### Product
-- Create, update, and delete products
-- Query product by id, seller, category, and keyword
-- Product images upload using AWS S3
-- Product image URLs stored in MySQL
-- Redis caching for product and cart lookups
+## Project Features
 
-### Seller Profile
-- Create, update, and delete seller/storefront profiles
-- Query seller profile by ID and current user
-- Manage product listings
-- Upload product images
+- User registration, login, JWT auth, roles (BUYER, SELLER, ADMIN)
+- Product catalog with categories, search, and S3 image upload
+- Seller profiles, dashboard (products + orders), seller role management
+- Shopping cart with Redis cache and stock validation
+- Checkout: cart → order → async inventory reserve → payment → confirmation
+- Order lifecycle: PENDING, PROCESSING, CONFIRMED, SHIPPED, DELIVERED, CANCELLED
+- Simulated payment processing and refunds
+- Inventory reserve / confirm / release with MySQL pessimistic locking
+- Product reviews with seller notifications
+- In-app notifications driven by Kafka events
+- DB-per-service (9 MySQL databases, no cross-service foreign keys)
+- Dead-letter queue for failed Kafka messages (order-service)
 
-### Buyer
-- Browse products
-- Add, update, remove cart items
-- Place orders from cart
-- View order history
-- Leave, edit, and delete product reviews
+---
 
-### Category
-- Create, update, delete product category
-- Query all categories or category by ID
+## 9 Services
 
-### Inventory
-- Product inventory stores available and reserved quantity
-- Prevent overselling during concurrent checkout
-- Reserve inventory during order placement
-- Release inventory reservation when payment fails or orders are cancelled
-- Publish inventory events through Kafka
+Each service is a separate Spring Boot app with its own MySQL database, JWT security, and (for most) a GraphQL API. Services call each other over HTTP (`/internal/*`) or Kafka events.
 
-### Order
-- Place and cancel an order
-- Convert shopping cart contents into orders and order items
-- Query an order by ID and view order history
-- Order status: PENDING, CONFIRMED, PROCESSING, SHIPPED, DELIVERED, CANCELLED
+### order-service — `:8080` · `marketplace_order`
 
-### Cart
-- Create and maintain buyer shopping carts
-- Add, update, and remove cart items
-- Query current buyer cart
-- Calculate cart subtotal and item quantities
-- Calculate total amount of current buyer cart
-- Redis caching for frequently accessed cart data
+**What it does:** Main checkout entry point. Creates orders, orchestrates cart/inventory calls, publishes order events, and updates order status from Kafka.
 
-### Payment
-- Simulated payment processing and refund for an order
-- Query payment by ID or order ID
+**Inside:**
 
-### Review
-- Create, update, and delete product review
-- Query a review by ID
-- Query all reviews belonging to a product from most recent orders
+- `order/` — Order, OrderItem entities, OrderService, OrderRepository
+- `shipping/` — shipping addresses
+- `payment/` — PaymentService (reads payment-service over HTTP)
+- `graphql/` — OrderQuery, OrderMutation, OrderGraphQLController
+- `kafka/producer/` — OrderEventProducer
+- `order/OrderStatusConsumer` — listens for inventory + payment results
+- `client/` — Cart, Inventory, Payment, Notification, Seller HTTP clients
+- `security/` — JwtFilter, JwtService, AuthenticatedUser
 
-### Notification
-- Mark one notification as read
-- Mark all unread notifications as read
-- Query all notifications by user ID
-- Query all unread notifications by user ID
+### auth-service — `:8083` · `marketplace_auth`
 
-### Kafka Events 
-- ORDER_PLACED
-- ORDER_CANCELLED
-- PAYMENT_PROCESSED
-- PAYMENT_FAILED
-- INVENTORY_RESERVED
-- INVENTORY_RESERVATION_FAILED
-- REVIEW_CREATED
+**What it does:** Registers users, logs in, issues JWTs, manages roles.
 
-### AWS S3 Image Upload
-- Product images are uploaded to AWS S3
-- Product image URLs are stored in MySQL database
+**Inside:**
 
-### GraphQL API
-- Query products, categories, carts, orders, reviews, payments, seller profiles, and notifications
-- Mutate authentication, products, categories, carts, orders, payments, reviews, and seller profiles
-- Type-safe schema-first GraphQL design
+- `user/` — User entity, UserService
+- `security/` — AuthService, JwtService, JwtFilter
+- GraphQL — AuthMutation, UserQuery, UserMutation
+- `internal/` — InternalUserController (add/remove SELLER role for seller-service)
 
-### Testing
-#### Integration
-- ConcurrentCheckoutIntegrationTest
-- MarketplaceFlowIntegrationTest
-- GraphQLIntegrationTest
-- S3IntegrationTest
-- AuthenticationIntegrationTest
-- ImageUploadIntegrationTest
-- KafkaIntegrationTest
+### catalog-service — `:8084` · `marketplace_catalog`
 
-#### End-to-end
-- AuthenticationE2ETest
-- MarketplaceE2ETest
+**What it does:** Products, categories, image uploads. Caches products in Redis.
+
+**Inside:**
+
+- `product/`, `category/` — entities and services
+- `s3/` — S3Service, ImageUploadController (REST multipart upload)
+- `redis/` — ProductCacheService
+- GraphQL — ProductQuery/Mutation, CategoryQuery/Mutation
+- `client/` — SellerServiceClient, InventoryServiceClient
+- `internal/` — InternalProductController
+
+### cart-service — `:8085` · `marketplace_cart`
+
+**What it does:** Per-buyer shopping cart. Validates products and stock before changes.
+
+**Inside:**
+
+- `cart/` — Cart, CartItem, CartService
+- `redis/` — CartCacheService
+- GraphQL — CartQuery, CartMutation
+- `client/` — CatalogServiceClient, InventoryServiceClient
+- `internal/` — InternalCartController (used by order-service at checkout)
+
+### seller-service — `:8086` · `marketplace_seller`
+
+**What it does:** Seller profiles and dashboard (lists products + orders for a seller).
+
+**Inside:**
+
+- `seller/` — SellerProfile, SellerService, SellerDashboardService
+- GraphQL — SellerQuery, SellerMutation
+- `client/` — CatalogServiceClient, OrderServiceClient, AuthServiceClient
+- `internal/` — InternalSellerController
+
+### inventory-service — `:8081` · `marketplace_inventory`
+
+**What it does:** Stock levels and reservations. Runs the inventory steps of checkout via Kafka (no public GraphQL).
+
+**Inside:**
+
+- `inventory/` — Inventory entity, validation, stock, management services
+- `reservation/` — OrderReservation tracking
+- `fulfillment/` — InventoryFulfillmentService (reserve on order, confirm/release on payment)
+- `kafka/` — InventoryConsumer, InventoryEventProducer
+- `internal/` — InternalInventoryController (validate/create/update stock for other services)
+
+### payment-service — `:8082` · `marketplace_payment`
+
+**What it does:** Simulated payment after inventory is reserved. Publishes payment success/failure events.
+
+**Inside:**
+
+- `payment/` — Payment entity, PaymentRepository
+- `fulfillment/` — PaymentFulfillmentService
+- `kafka/` — PaymentConsumer, PaymentEventProducer
+- `internal/` — InternalPaymentController
+
+### notification-service — `:8087` · `marketplace_notification`
+
+**What it does:** Saves in-app notifications when marketplace events happen.
+
+**Inside:**
+
+- `notification/` — Notification entity, NotificationService, NotificationConsumer
+- GraphQL — NotificationQuery, NotificationMutation
+- `internal/` — InternalNotificationController (order-service can also create notifications directly)
+
+### review-service — `:8088` · `marketplace_review`
+
+**What it does:** Buyers create/edit/delete product reviews. Notifies sellers via Kafka.
+
+**Inside:**
+
+- `review/` — Review entity, ReviewService
+- GraphQL — ReviewQuery, ReviewMutation
+- `client/` — CatalogServiceClient, SellerServiceClient
+- `kafka/` — ReviewEventProducer
+
+### shared-kafka-events (library)
+
+Shared topic names (`KafkaTopics`) and event records used by all Kafka producers/consumers. Not deployed on its own.
+
+---
+
+## Controllers, Clients, and Events
+
+### REST controllers (`/internal/*`)
+
+Controllers map HTTP requests to Java methods and return JSON. **`/internal`** routes are for **other microservices only** (not browser clients). Each service exposes what others need:
+
+| Service      | Controller                     | Endpoints (examples)             |
+| ------------ | ------------------------------ | -------------------------------- |
+| auth         | InternalUserController         | add/remove SELLER role           |
+| catalog      | InternalProductController      | get product, list by seller      |
+| catalog      | ImageUploadController          | POST product image (public REST) |
+| cart         | InternalCartController         | get/clear buyer cart             |
+| seller       | InternalSellerController       | get seller profile               |
+| order        | InternalOrderController        | orders by seller                 |
+| inventory    | InternalInventoryController    | validate, create, update stock   |
+| payment      | InternalPaymentController      | get payment by id or order       |
+| notification | InternalNotificationController | create notification              |
+| order        | HealthController               | GET `/health`                    |
+
+GraphQL uses `@Controller` resolvers too (e.g. `OrderGraphQLController` fills nested `buyer` and `product` fields when the client asks for them).
+
+### HTTP clients (`*ServiceClient`)
+
+WebClient wrappers that call another service's `/internal/*` API and forward the buyer's JWT (`AuthHeaderProvider`).
+
+| Client                    | Lives in                                       | Calls                |
+| ------------------------- | ---------------------------------------------- | -------------------- |
+| CartServiceClient         | order-service                                  | cart-service         |
+| InventoryServiceClient    | order-service, cart-service, catalog-service   | inventory-service    |
+| CatalogServiceClient      | cart-service, review-service, seller-service   | catalog-service      |
+| SellerServiceClient       | catalog-service, order-service, review-service | seller-service       |
+| PaymentServiceClient      | order-service                                  | payment-service      |
+| NotificationServiceClient | order-service                                  | notification-service |
+| OrderServiceClient        | seller-service                                 | order-service        |
+| AuthServiceClient         | seller-service                                 | auth-service         |
+
+### Kafka events
+
+Events are JSON messages on Kafka topics. **Producers** publish; **consumers** listen with `@KafkaListener`. Spring calls consumer methods automatically when a message arrives.
+
+| Topic                          | Published by      | Consumed by                                              | What happens                       |
+| ------------------------------ | ----------------- | -------------------------------------------------------- | ---------------------------------- |
+| `order-placed`                 | order-service     | inventory-service, notification-service                  | Reserve stock; notify buyer        |
+| `inventory-reserved`           | inventory-service | payment-service, order-service                           | Charge payment; order → PROCESSING |
+| `inventory-reservation-failed` | inventory-service | order-service, notification-service                      | Order → CANCELLED; notify buyer    |
+| `payment-processed`            | payment-service   | inventory-service, order-service, notification-service   | Confirm stock; order → CONFIRMED   |
+| `payment-failed`               | payment-service   | inventory-service, order-service, notification-service   | Release stock; order → CANCELLED   |
+| `order-cancelled`              | order-service     | inventory-service, payment-service, notification-service | Release stock / refund; notify     |
+| `review-added`                 | review-service    | notification-service                                     | Notify seller                      |
+
+Event classes live in `shared-kafka-events` (e.g. `OrderPlacedEvent`, `PaymentProcessedEvent`).
+
+---
+
+## Architecture
+
+### All 9 services together
+
+```mermaid
+flowchart TB
+    Client[Browser / GraphQL client]
+
+    subgraph api [GraphQL APIs]
+        Order[order-service :8080]
+        Auth[auth-service :8083]
+        Catalog[catalog-service :8084]
+        Cart[cart-service :8085]
+        Seller[seller-service :8086]
+        Notif[notification-service :8087]
+        Review[review-service :8088]
+    end
+
+    subgraph async [Kafka-driven — no GraphQL]
+        Inv[inventory-service :8081]
+        Pay[payment-service :8082]
+    end
+
+    subgraph infra [Infrastructure]
+        Kafka[(Kafka)]
+        MySQL[(MySQL x9 DBs)]
+        Redis[(Redis)]
+        S3[(AWS S3)]
+    end
+
+    Client --> Order
+    Client --> Auth
+    Client --> Catalog
+    Client --> Cart
+    Client --> Seller
+    Client --> Notif
+    Client --> Review
+
+    Order -->|HTTP /internal| Cart
+    Order -->|HTTP /internal| Inv
+    Order -->|HTTP /internal| Pay
+    Order -->|HTTP /internal| Seller
+    Order -->|HTTP /internal| Notif
+
+    Cart -->|HTTP /internal| Catalog
+    Cart -->|HTTP /internal| Inv
+    Catalog -->|HTTP /internal| Seller
+    Catalog -->|HTTP /internal| Inv
+    Seller -->|HTTP /internal| Catalog
+    Seller -->|HTTP /internal| Order
+    Seller -->|HTTP /internal| Auth
+    Review -->|HTTP /internal| Catalog
+    Review -->|HTTP /internal| Seller
+
+    Order -->|publish| Kafka
+    Inv -->|publish/consume| Kafka
+    Pay -->|publish/consume| Kafka
+    Review -->|publish| Kafka
+    Notif -->|consume| Kafka
+
+    api --> MySQL
+    async --> MySQL
+    Catalog --> Redis
+    Cart --> Redis
+    Catalog --> S3
+```
+
+### Checkout flow (main async path)
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant O as order-service
+    participant Cart as cart-service
+    participant K as Kafka
+    participant I as inventory-service
+    participant P as payment-service
+    participant N as notification-service
+
+    C->>O: GraphQL placeOrder
+    O->>Cart: GET /internal/carts/me
+    O->>O: Save order (PENDING)
+    O->>K: ORDER_PLACED
+    K->>I: reserve stock
+    I->>K: INVENTORY_RESERVED
+    K->>O: order → PROCESSING
+    K->>P: process payment
+    P->>K: PAYMENT_PROCESSED
+    K->>I: confirm stock
+    K->>O: order → CONFIRMED
+    K->>N: notify buyer
+    O->>Cart: DELETE /internal/carts/me
+```
+
+### Per-service flows (short)
+
+**order-service**
+
+```
+GraphQL placeOrder → CartServiceClient (get cart)
+                   → InventoryServiceClient (validate stock, sync)
+                   → save order (PENDING) → Kafka ORDER_PLACED
+                   → clear cart
+Kafka handlers     → OrderStatusConsumer updates status (PROCESSING / CONFIRMED / CANCELLED)
+GraphQL payment    → PaymentService → PaymentServiceClient (read from payment-service)
+```
+
+**auth-service**
+
+```
+GraphQL register/login → save/load user → issue JWT
+Internal REST          → add/remove SELLER role (called by seller-service)
+```
+
+**catalog-service**
+
+```
+GraphQL createProduct → SellerServiceClient (seller profile)
+                      → save product → InventoryServiceClient (create stock)
+                      → Redis cache update
+REST image upload     → S3 → save image URL on product
+```
+
+**cart-service**
+
+```
+GraphQL addToCart → CatalogServiceClient (product exists)
+                 → InventoryServiceClient (stock ok) → save cart → Redis cache
+Internal GET /me  → order-service reads cart at checkout
+```
+
+**seller-service**
+
+```
+GraphQL registerSeller → AuthServiceClient (add SELLER role) → save profile
+GraphQL dashboard      → CatalogServiceClient (products)
+                       → OrderServiceClient (orders for seller)
+```
+
+**inventory-service**
+
+```
+Kafka ORDER_PLACED           → reserve stock → Kafka INVENTORY_RESERVED (or FAILED)
+Kafka PAYMENT_PROCESSED      → confirm reserved stock
+Kafka PAYMENT_FAILED/CANCEL  → release reserved stock
+Internal REST validate/create/update → cart, catalog, order call over HTTP
+```
+
+**payment-service**
+
+```
+Kafka INVENTORY_RESERVED → simulate charge → save Payment → Kafka PAYMENT_PROCESSED (or FAILED)
+Kafka ORDER_CANCELLED    → refund if needed
+Internal REST GET        → order-service reads payment for GraphQL
+```
+
+**notification-service**
+
+```
+Kafka (order/payment/inventory/review events) → NotificationConsumer → save notification
+GraphQL → buyer/seller reads and marks notifications read
+Internal REST → order-service can also create notifications directly
+```
+
+**review-service**
+
+```
+GraphQL createReview → CatalogServiceClient (product exists)
+                     → SellerServiceClient (seller info)
+                     → save review → Kafka REVIEW_ADDED → notification-service
+```
+
+---
+
+## Databases (one per service)
+
+Init script: `scripts/mysql-init-databases.sql`
+
+| Database                   | Service              | Main tables                             |
+| -------------------------- | -------------------- | --------------------------------------- |
+| `marketplace_auth`         | auth-service         | users, user_roles                       |
+| `marketplace_catalog`      | catalog-service      | categories, products, product_images    |
+| `marketplace_seller`       | seller-service       | seller_profiles                         |
+| `marketplace_cart`         | cart-service         | carts, cart_items                       |
+| `marketplace_order`        | order-service        | orders, order_items, shipping_addresses |
+| `marketplace_payment`      | payment-service      | payments                                |
+| `marketplace_inventory`    | inventory-service    | inventory, order_reservations           |
+| `marketplace_notification` | notification-service | notifications                           |
+| `marketplace_review`       | review-service       | reviews                                 |
+
+Order line items store product name and seller id as snapshots — no FK to catalog or seller databases.
+
+---
 
 ## Run Instructions
-### Create .env file at root
+
+### Create `.env` at project root
+
 ```
 APP_NAME=jade-and-plushies-gang-marketplace
 SERVER_PORT=8080
 
 MYSQL_ROOT_PASSWORD=root
-MYSQL_DATABASE=jade-and-plushies-gang-marketplace
+MYSQL_DATABASE=marketplace_order
 MYSQL_USER=root
 MYSQL_PASSWORD=root
 MYSQL_HOST=localhost
 MYSQL_PORT=3306
 
-# Redis
 REDIS_HOST=localhost
 REDIS_PORT=6380
 
-# Kafka
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 
-# JWT
 JWT_SECRET=your_local_secret
 JWT_EXPIRATION_MS=86400000
 
-# AWS S3
 AWS_ACCESS_KEY_ID=your_key
 AWS_SECRET_ACCESS_KEY=your_secret
 AWS_REGION=us-east-2
 AWS_S3_BUCKET=your_bucket_name
 ```
 
-### Configure AWS Credentials
+### Configure AWS (for image upload)
+
 ```
 aws configure
 ```
 
-### Start dependencies: MySQL, Redis, Kafka
-```
+### Start infrastructure
+
+```bash
 docker compose up -d
 ```
 
-### Create MySQL database
-```
-docker compose exec mysql mysql -u root -p
+This starts MySQL (nine databases via init script), Redis, and Kafka.
+
+### Run all services
+
+```bash
+docker compose up -d --build
 ```
 
-Then inside MySQL:
-```
-CREATE DATABASE `jade-and-plushies-gang-marketplace`;
-exit;
+Or run each service locally:
+
+```bash
+docker compose up -d mysql redis kafka
+
+mvn spring-boot:run -pl order-service
+mvn spring-boot:run -pl inventory-service
+mvn spring-boot:run -pl payment-service
+mvn spring-boot:run -pl auth-service
+mvn spring-boot:run -pl catalog-service
+mvn spring-boot:run -pl cart-service
+mvn spring-boot:run -pl seller-service
+mvn spring-boot:run -pl notification-service
+mvn spring-boot:run -pl review-service
 ```
 
-If resetting the local database:
-```
-DROP DATABASE `jade-and-plushies-gang-marketplace`; 
-CREATE DATABASE `jade-and-plushies-gang-marketplace`; 
-exit;
-```
+### GraphiQL endpoints
 
-### Run Spring Boot app
-```
-mvn spring-boot:run
-```
-Flyway will create database tables from migration files
+| Service                           | URL                            | Use for                         |
+| --------------------------------- | ------------------------------ | ------------------------------- |
+| **order-service (main checkout)** | http://localhost:8080/graphiql | Orders, shipping, payment reads |
+| auth-service                      | http://localhost:8083/graphiql | Register, login                 |
+| catalog-service                   | http://localhost:8084/graphiql | Products, categories            |
+| cart-service                      | http://localhost:8085/graphiql | Cart                            |
+| seller-service                    | http://localhost:8086/graphiql | Seller profile, dashboard       |
+| notification-service              | http://localhost:8087/graphiql | Notifications                   |
+| review-service                    | http://localhost:8088/graphiql | Reviews                         |
 
-### Open GraphiQL playground in web browser
-```
-http://localhost:8080/graphiql
-```
+GraphQL endpoint: `http://localhost:8080/graphql`  
+Health check: `http://localhost:8080/health`
 
-The actual GraphQL API endpoint is: http://localhost:8080/graphql
+**Note:** Orders stay `PENDING` if inventory-service and payment-service are not running (Kafka checkout won't complete).
 
-### Health check on web browser
-```
-http://localhost:8080/health
-```
+Each service runs its own Flyway migrations on startup against its database.
 
 ### Run tests
-```
+
+```bash
 mvn test
 ```
 
-### Run S3 integration tests
-S3 tests are disabled by default because they require real AWS credentials. To run them, temporarily remove @Disabled from S3IntegrationTest and ImageUploadIntegrationTest, then run:
-```
-mvn test -Dtest=S3IntegrationTest
-mvn test -Dtest=ImageUploadIntegrationTest
-```
+`MarketplaceFlowIntegrationTest` starts inventory-service and payment-service in-process (H2 + Embedded Kafka) automatically.
 
-### Run Kafka integration test
-KafkaIntegrationTest is disabled by default because Kafka in CI is flaky. To run it, temporarily remove @Disabled from KafkaIntegrationTest, then run:
-```
-mvn test -Dtest=KafkaIntegrationTest
-```
+Optional tests (disabled by default — remove `@Disabled` to run):
 
-### Stop local dependencies
-```
+- `S3IntegrationTest`, `ImageUploadIntegrationTest` — need real AWS credentials
+- `KafkaIntegrationTest` — needs Kafka
+
+### Stop dependencies
+
+```bash
 docker compose down
 ```
 
-### Deploy locally with Kubernetes
-Make sure Kubernetes cluster is running first
-```
-kubectl config use-context docker-desktop 
-kubectl get nodes
-kubectl apply -f k8s/
+Reset databases: `docker compose down -v && docker compose up -d`
+
+### Kubernetes (local)
+
+```bash
+kubectl config use-context docker-desktop
+./scripts/build-k8s-images.sh
+kubectl apply -k k8s/
+
+kubectl get pods -n marketplace
+kubectl get svc order-service -n marketplace
+# GraphiQL: http://localhost:8080/graphiql
 ```
 
+Tear down: `kubectl delete -k k8s/`
+
 ### Monitoring
-Spring Boot Actuator endpoints:
+
 ```
 http://localhost:8080/actuator/health
 http://localhost:8080/actuator/info

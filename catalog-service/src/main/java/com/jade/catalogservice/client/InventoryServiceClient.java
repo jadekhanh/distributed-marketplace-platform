@@ -1,0 +1,77 @@
+package com.jade.catalogservice.client;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.client.WebClient;
+
+/**
+ * HTTP client that calls inventory-service to create and update product stock
+ * ServiceClient = Client that makes HTTP calls to other services
+ * uri = base URL of the service to call
+ * internal = endpoint is internal to the service, different from the public API
+ * to the client
+ */
+@Component
+public class InventoryServiceClient {
+
+    // WebClient configured with inventory-service base URL
+    private final WebClient webClient;
+
+    /**
+     * Builds a WebClient pointing at inventory-service
+     */
+    public InventoryServiceClient(WebClient.Builder webClientBuilder,
+            @Value("${services.inventory-service.url}") String baseUrl) {
+        // create HTTP client using inventory-service URL from application.yml
+        this.webClient = webClientBuilder.baseUrl(baseUrl).build();
+    }
+
+    /**
+     * Creates initial inventory rows when a new product is added
+     */
+    public void createInventory(Long productId, Integer quantity) {
+        // send POST request to inventory-service
+        webClient.post()
+                .uri("/internal/inventory") // internal endpoint to create stock
+                .headers(headers -> applyAuth(headers)) // forward JWT from current request
+                .bodyValue(new CreateInventoryRequest(productId, quantity)) // product id and starting quantity
+                .retrieve() // execute request and read response status
+                .toBodilessEntity() // ignore response body
+                .block(); // wait for HTTP call to finish
+    }
+
+    /**
+     * Updates available stock quantity for an existing product
+     */
+    public void updateAvailableQuantity(Long productId, Integer quantity) {
+        // send PUT request to inventory-service
+        webClient.put()
+                .uri("/internal/inventory/{productId}", productId) // target product to update
+                .headers(headers -> applyAuth(headers)) // forward JWT from current request
+                .bodyValue(new UpdateQuantityRequest(quantity)) // new available quantity
+                .retrieve() // execute request and read response status
+                .toBodilessEntity() // ignore response body
+                .block(); // wait for HTTP call to finish
+    }
+
+    /**
+     * Copies the Authorization header from the current request into the outbound
+     * HTTP call
+     */
+    private void applyAuth(org.springframework.http.HttpHeaders headers) {
+        // read Bearer token from the incoming catalog-service request
+        String authorization = AuthHeaderProvider.getAuthorizationHeader();
+        // attach JWT only when the current request is authenticated
+        if (authorization != null) {
+            headers.set("Authorization", authorization);
+        }
+    }
+
+    // request body for creating inventory
+    private record CreateInventoryRequest(Long productId, Integer quantity) {
+    }
+
+    // request body for updating available quantity
+    private record UpdateQuantityRequest(Integer quantity) {
+    }
+}

@@ -1,0 +1,74 @@
+spring:
+  application:
+    name: order-service
+
+  profiles:
+    active: dev
+
+  graphql:
+    graphiql:
+      enabled: true
+
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:marketplace_order}
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:root}
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: true
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+
+  flyway:
+    enabled: true
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    consumer:
+      group-id: marketplace-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.jade.marketplace.shared.kafka.events"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+info:
+  app:
+    name: Distributed Marketplace Platform
+    version: 1.0.0
+    description: Amazon-inspired marketplace backend
+
+server:
+  port: ${SERVER_PORT:8080}
+
+services:
+  cart-service:
+    url: ${CART_SERVICE_URL:http://localhost:8085}
+  inventory-service:
+    url: ${INVENTORY_SERVICE_URL:http://localhost:8081}
+  seller-service:
+    url: ${SELLER_SERVICE_URL:http://localhost:8086}
+  notification-service:
+    url: ${NOTIFICATION_SERVICE_URL:http://localhost:8087}
+  payment-service:
+    url: ${PAYMENT_SERVICE_URL:http://localhost:8082}
+
+jwt:
+  secret: ${JWT_SECRET:jade-is-super-secret-and-plushies-are-super-noisy}
+  expiration-ms: ${JWT_EXPIRATION_MS:86400000}

@@ -1,0 +1,72 @@
+package com.jade.catalogservice.internal;
+
+import java.math.BigDecimal;
+import java.util.List;
+
+import org.springframework.lang.NonNull;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.jade.catalogservice.product.Product;
+import com.jade.catalogservice.product.ProductService;
+
+/**
+ * REST controller - maps HTTP requests to Java methods and returns JSON
+ * responses
+ * This internal controller exposes product lookups for other microservices
+ * (cart-service, review-service, seller-service) via their CatalogServiceClient
+ * classes
+ */
+@RestController
+@RequestMapping("/internal/products")
+public class InternalProductController {
+
+    private final ProductService productService;
+
+    public InternalProductController(ProductService productService) {
+        this.productService = productService;
+    }
+
+    /**
+     * Returns one product by id for cart, review, and checkout validation
+     */
+    @GetMapping("/{id}")
+    public ProductResponse getProduct(@PathVariable @NonNull Long id) {
+        Product product = productService.findById(id);
+        return toResponse(product);
+    }
+
+    /**
+     * Returns all products listed by a seller for the seller dashboard
+     */
+    @GetMapping("/by-seller/{sellerId}")
+    public List<ProductSummaryResponse> getProductsBySeller(@PathVariable Long sellerId) {
+        return productService.findAllProductsBySeller(sellerId).stream()
+                .map(product -> new ProductSummaryResponse(
+                        product.getId(),
+                        product.getName(),
+                        product.getPrice(),
+                        product.getQuantity()))
+                .toList();
+    }
+
+    /**
+     * Maps a Product entity to the full JSON response shape
+     */
+    private ProductResponse toResponse(Product product) {
+        return new ProductResponse(
+                product.getId(),
+                product.getName(),
+                product.getPrice(),
+                product.getQuantity(),
+                product.getSellerId());
+    }
+
+    public record ProductResponse(Long id, String name, BigDecimal price, Integer quantity, Long sellerProfileId) {
+    }
+
+    public record ProductSummaryResponse(Long id, String name, BigDecimal price, Integer quantity) {
+    }
+}

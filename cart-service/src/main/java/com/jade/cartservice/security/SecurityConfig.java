@@ -1,0 +1,53 @@
+package com.jade.cartservice.security;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
+/**
+ * Main Spring Security configuration for cart-service
+ * Defines which endpoints are public and registers JWT authentication
+ */
+@Configuration
+@EnableWebSecurity
+@EnableMethodSecurity
+public class SecurityConfig {
+
+    private final JwtFilter jwtFilter;
+
+    public SecurityConfig(JwtFilter jwtFilter) {
+        this.jwtFilter = jwtFilter;
+    }
+
+    /**
+     * Spring Security filter chain
+     * Defines how incoming requests are secured
+     */
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        // start configuring HTTP security
+        return http
+                // disable CSRF because JWT APIs do not use browser cookies
+                .csrf(csrf -> csrf.disable())
+                // enable CORS so frontend can call this service from another port
+                .cors(cors -> {
+                })
+                // use stateless sessions because JWT already carries auth proof
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                // define which requests require authentication
+                .authorizeHttpRequests(auth -> auth
+                        // allow health and GraphQL endpoints without login
+                        .requestMatchers("/health", "/graphql", "/graphiql").permitAll()
+                        // all other endpoints require a valid JWT
+                        .anyRequest().authenticated())
+                // run JWT filter before Spring's username/password filter
+                .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
+                // finish and build the security filter chain
+                .build();
+    }
+}

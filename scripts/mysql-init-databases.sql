@@ -1,0 +1,9 @@
+CREATE DATABASE IF NOT EXISTS marketplace_auth;
+CREATE DATABASE IF NOT EXISTS marketplace_catalog;
+CREATE DATABASE IF NOT EXISTS marketplace_seller;
+CREATE DATABASE IF NOT EXISTS marketplace_cart;
+CREATE DATABASE IF NOT EXISTS marketplace_order;
+CREATE DATABASE IF NOT EXISTS marketplace_payment;
+CREATE DATABASE IF NOT EXISTS marketplace_inventory;
+CREATE DATABASE IF NOT EXISTS marketplace_notification;
+CREATE DATABASE IF NOT EXISTS marketplace_review;

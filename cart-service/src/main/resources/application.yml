@@ -1,0 +1,35 @@
+spring:
+  application:
+    name: cart-service
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:marketplace_cart}
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:root}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+  graphql:
+    graphiql:
+      enabled: true
+server:
+  port: ${SERVER_PORT:8085}
+jwt:
+  secret: ${JWT_SECRET:jade-is-super-secret-and-plushies-are-super-noisy}
+  expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+services:
+  catalog-service:
+    url: ${CATALOG_SERVICE_URL:http://localhost:8084}
+  inventory-service:
+    url: ${INVENTORY_SERVICE_URL:http://localhost:8081}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}

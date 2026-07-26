@@ -1,0 +1,47 @@
+type ShippingAddress {
+  id: ID!
+  recipientName: String!
+  street: String!
+  city: String!
+  state: String!
+  postalCode: String!
+  country: String!
+  phone: String
+  saved: Boolean!
+  isDefault: Boolean!
+  createdAt: String!
+}
+
+input PlaceOrderRequest {
+  recipientName: String!
+  street: String!
+  city: String!
+  state: String!
+  postalCode: String!
+  country: String!
+  phone: String!
+  saveAddress: Boolean!
+}
+
+input UpdateShippingAddressRequest {
+  recipientName: String
+  street: String
+  city: String
+  state: String
+  postalCode: String
+  country: String
+  phone: String
+}
+
+extend type Query {
+  savedShippingAddresses: [ShippingAddress!]!
+}
+
+extend type Mutation {
+  updateShippingAddress(
+    id: ID!
+    request: UpdateShippingAddressRequest!
+  ): ShippingAddress!
+  deleteShippingAddress(id: ID!): Boolean!
+  setDefaultShippingAddress(id: ID!): ShippingAddress!
+}

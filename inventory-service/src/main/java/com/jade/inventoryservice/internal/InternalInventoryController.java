@@ -1,0 +1,62 @@
+package com.jade.inventoryservice.internal;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.jade.inventoryservice.inventory.InventoryManagementService;
+import com.jade.inventoryservice.inventory.InventoryValidationService;
+
+/**
+ * REST controller — maps HTTP requests to Java methods and returns JSON
+ * responses
+ * This internal controller handles stock validation and inventory updates for
+ * cart-service, catalog-service, and order-service via InventoryServiceClient
+ */
+@RestController
+@RequestMapping("/internal/inventory")
+public class InternalInventoryController {
+
+    private final InventoryValidationService inventoryValidationService;
+    private final InventoryManagementService inventoryManagementService;
+
+    public InternalInventoryController(InventoryValidationService inventoryValidationService,
+            InventoryManagementService inventoryManagementService) {
+        this.inventoryValidationService = inventoryValidationService;
+        this.inventoryManagementService = inventoryManagementService;
+    }
+
+    /**
+     * Checks that enough stock exists before a cart change or order placement
+     */
+    @PostMapping("/validate")
+    public ResponseEntity<Void> validateStock(@RequestBody ValidateStockRequest request) {
+        inventoryValidationService.validateAvailableStock(request.productId(), request.quantity());
+        return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * Creates initial inventory rows when catalog-service adds a new product
+     */
+    @PostMapping
+    public ResponseEntity<Void> createInventory(@RequestBody CreateInventoryRequest request) {
+        inventoryManagementService.createInventory(request.productId(), request.quantity());
+        return ResponseEntity.status(HttpStatus.CREATED).build();
+    }
+
+    /**
+     * Updates available quantity when a seller edits product stock in
+     * catalog-service
+     */
+    @PutMapping("/{productId}")
+    public ResponseEntity<Void> updateAvailableQuantity(@PathVariable Long productId,
+            @RequestBody UpdateQuantityRequest request) {
+        inventoryManagementService.updateAvailableQuantity(productId, request.quantity());
+        return ResponseEntity.noContent().build();
+    }
+}

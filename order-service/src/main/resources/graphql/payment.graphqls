@@ -1,0 +1,24 @@
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+type Payment {
+  id: ID!
+  orderId: ID!
+  totalAmount: Float!
+  status: PaymentStatus!
+  transactionId: String
+  refundTransactionId: String
+  createdAt: String!
+  completedAt: String
+  failedAt: String
+  refundedAt: String
+}
+
+extend type Query {
+  payment(paymentId: ID!): Payment!
+  paymentByOrder(orderId: ID!): Payment!
+}

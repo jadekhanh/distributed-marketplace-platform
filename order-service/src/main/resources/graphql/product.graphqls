@@ -1,0 +1,20 @@
+type Product {
+  id: ID!
+  name: String!
+  price: Float!
+}
+
+type ProductImage {
+  id: ID!
+  url: String!
+}
+
+type Category {
+  id: ID!
+  name: String!
+}
+
+type SellerProfile {
+  id: ID!
+  storeName: String!
+}

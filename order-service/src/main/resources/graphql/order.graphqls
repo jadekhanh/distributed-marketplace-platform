@@ -1,0 +1,38 @@
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+type Order {
+  id: ID!
+  buyer: User!
+  items: [OrderItem!]!
+  status: OrderStatus
+  totalAmount: Float!
+  shippingAddress: ShippingAddress
+  createdAt: String!
+}
+
+type OrderItem {
+  id: ID!
+  order: Order!
+  product: Product!
+  quantity: Int!
+  unitPrice: Float!
+}
+
+extend type Query {
+  findById(id: ID!): Order!
+  findAllOrders: [Order!]!
+}
+
+extend type Mutation {
+  placeOrder(request: PlaceOrderRequest!): Order!
+  cancelOrder(id: ID!): Order!
+  markOrderShipped(id: ID!): Order!
+  markOrderDelivered(id: ID!): Order!
+}

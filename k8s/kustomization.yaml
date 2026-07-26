@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: marketplace
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - secret.yaml
+  - infra/mysql-init-configmap.yaml
+  - infra/mysql.yaml
+  - infra/redis.yaml
+  - infra/kafka.yaml
+  - apps/order-service.yaml
+  - apps/inventory-service.yaml
+  - apps/payment-service.yaml
+  - apps/auth-service.yaml
+  - apps/catalog-service.yaml
+  - apps/cart-service.yaml
+  - apps/seller-service.yaml
+  - apps/notification-service.yaml
+  - apps/review-service.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: distributed-marketplace-platform
+    includeSelectors: false

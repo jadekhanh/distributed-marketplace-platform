@@ -1,0 +1,52 @@
+package com.jade.sellerservice.internal;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.jade.sellerservice.seller.SellerProfile;
+import com.jade.sellerservice.seller.SellerService;
+
+/**
+ * REST controller — maps HTTP requests to Java methods and returns JSON
+ * responses
+ * This internal controller exposes seller profile data for other microservices
+ * (catalog-service, order-service, review-service) via their *ServiceClient
+ * classes
+ */
+@RestController
+@RequestMapping("/internal/sellers")
+public class InternalSellerController {
+
+    private final SellerService sellerService;
+
+    public InternalSellerController(SellerService sellerService) {
+        this.sellerService = sellerService;
+    }
+
+    /**
+     * Returns the seller profile for the user identified by the forwarded JWT
+     */
+    @GetMapping("/me")
+    public SellerProfileResponse getMySellerProfile() {
+        // toReponse() = helper method that converts a SellerProfile entity to JSON
+        return toResponse(sellerService.getSellerProfile());
+    }
+
+    /**
+     * Returns a seller profile by profile id for cross-service lookups
+     */
+    @GetMapping("/{id}")
+    public SellerProfileResponse getSellerProfile(@PathVariable Long id) {
+        // toReponse() = helper method that converts a SellerProfile entity to JSON
+        return toResponse(sellerService.findById(id));
+    }
+
+    /**
+     * Maps a SellerProfile entity to the JSON response shape expected by clients
+     */
+    private SellerProfileResponse toResponse(SellerProfile profile) {
+        return new SellerProfileResponse(profile.getId(), profile.getUserId(), profile.getStoreName());
+    }
+}
