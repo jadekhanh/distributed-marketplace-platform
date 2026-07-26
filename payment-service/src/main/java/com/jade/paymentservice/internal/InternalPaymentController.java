@@ -1,6 +1,9 @@
 package com.jade.paymentservice.internal;
 
+import java.util.List;
+
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -9,6 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.jade.paymentservice.payment.Payment;
 import com.jade.paymentservice.payment.PaymentRepository;
+import com.jade.paymentservice.payment.PaymentStatus;
 
 /**
  * REST controller — maps HTTP requests to Java methods and returns JSON
@@ -24,6 +28,17 @@ public class InternalPaymentController {
 
     public InternalPaymentController(PaymentRepository paymentRepository) {
         this.paymentRepository = paymentRepository;
+    }
+
+    /**
+     * Returns all failed payments for admin visibility
+     */
+    @GetMapping("/failed")
+    @PreAuthorize("hasRole('ADMIN')")
+    public List<PaymentResponse> getFailedPayments() {
+        return paymentRepository.findByStatusOrderByCreatedAtDesc(PaymentStatus.FAILED).stream()
+                .map(this::toResponse)
+                .toList();
     }
 
     /**

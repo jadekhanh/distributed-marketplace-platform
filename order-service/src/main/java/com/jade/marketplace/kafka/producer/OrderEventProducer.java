@@ -5,7 +5,10 @@ import org.springframework.stereotype.Component;
 
 import com.jade.marketplace.shared.kafka.KafkaTopics;
 import com.jade.marketplace.shared.kafka.events.OrderCancelledEvent;
+import com.jade.marketplace.shared.kafka.events.OrderConfirmedEvent;
+import com.jade.marketplace.shared.kafka.events.OrderDeliveredEvent;
 import com.jade.marketplace.shared.kafka.events.OrderPlacedEvent;
+import com.jade.marketplace.shared.kafka.events.OrderShippedEvent;
 
 /**
  * Kafka producer for order-related events
@@ -43,5 +46,26 @@ public class OrderEventProducer {
     public void publishOrderCancelled(OrderCancelledEvent event) {
         kafkaTemplate.send(KafkaTopics.ORDER_CANCELLED, event);
     }
-    
+
+    /**
+     * Publishes an order-confirmed event
+     */
+    public void publishOrderConfirmed(OrderConfirmedEvent event) {
+        kafkaTemplate.send(KafkaTopics.ORDER_CONFIRMED, event);
+    }
+
+    /**
+     * Publishes an order-shipped event
+     */
+    public void publishOrderShipped(OrderShippedEvent event) {
+        kafkaTemplate.send(KafkaTopics.ORDER_SHIPPED, event);
+    }
+
+    /**
+     * Publishes an order-delivered event
+     */
+    public void publishOrderDelivered(OrderDeliveredEvent event) {
+        kafkaTemplate.send(KafkaTopics.ORDER_DELIVERED, event);
+    }
+
 }

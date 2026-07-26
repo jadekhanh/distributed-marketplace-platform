@@ -70,6 +70,11 @@ public class Payment {
         this.refundedAt = LocalDateTime.now();
     }
 
+    public void markFailed() {
+        this.status = PaymentStatus.FAILED;
+        this.failedAt = LocalDateTime.now();
+    }
+
     public Long getId() {
         return id;
     }

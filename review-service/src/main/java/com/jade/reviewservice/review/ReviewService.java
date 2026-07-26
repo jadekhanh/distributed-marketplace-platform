@@ -110,4 +110,16 @@ public class ReviewService {
         reviewRepository.delete(review);
         return true;
     }
+
+    /**
+     * Hard-deletes a review by id without an ownership check
+     * Used for admin content moderation; ADMIN role is enforced on the GraphQL
+     * mutation
+     */
+    @Transactional
+    public boolean moderateDeleteReview(Long reviewId) {
+        Review review = findById(reviewId);
+        reviewRepository.delete(review);
+        return true;
+    }
 }

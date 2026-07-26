@@ -1,9 +1,12 @@
 package com.jade.cartservice.cart;
 
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 /**
  * A custom JPA repository for Cart entities
@@ -31,4 +34,7 @@ public interface CartRepository extends JpaRepository<Cart, Long> {
      */
     @EntityGraph(attributePaths = { "items" })
     Optional<Cart> findByUserId(Long userId);
+
+    @Query("SELECT DISTINCT c.userId FROM Cart c JOIN c.items i WHERE i.productId = :productId")
+    List<Long> findUserIdsByProductId(@Param("productId") Long productId);
 }

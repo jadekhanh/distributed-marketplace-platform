@@ -1,0 +1,2 @@
+ALTER TABLE seller_profiles
+    ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE;

@@ -54,6 +54,20 @@ public class PaymentServiceClient {
     }
 
     /**
+     * Loads all failed payments for admin visibility
+     */
+    public java.util.List<PaymentDto> getFailedPayments() {
+        // send GET request to payment-service
+        return webClient.get()
+                .uri("/internal/payments/failed") // admin endpoint for failed payments
+                .headers(headers -> applyAuth(headers)) // forward JWT from current request
+                .retrieve() // execute request and read response body
+                .bodyToFlux(PaymentDto.class) // map JSON array to payment DTOs
+                .collectList() // collect streamed results into a list
+                .block(); // wait for HTTP call to finish
+    }
+
+    /**
      * Copies the Authorization header from the current request into the outbound
      * HTTP call
      */

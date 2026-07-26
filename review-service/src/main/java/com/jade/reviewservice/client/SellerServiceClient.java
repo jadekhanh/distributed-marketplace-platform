@@ -55,6 +55,6 @@ public class SellerServiceClient {
     }
 
     // seller profile fields returned by seller-service
-    public record SellerProfileDto(Long id, Long userId, String storeName) {
+    public record SellerProfileDto(Long id, Long userId, String storeName, boolean active) {
     }
 }

@@ -47,6 +47,7 @@ public class InternalSellerController {
      * Maps a SellerProfile entity to the JSON response shape expected by clients
      */
     private SellerProfileResponse toResponse(SellerProfile profile) {
-        return new SellerProfileResponse(profile.getId(), profile.getUserId(), profile.getStoreName());
+        return new SellerProfileResponse(profile.getId(), profile.getUserId(), profile.getStoreName(),
+                profile.isActive());
     }
 }

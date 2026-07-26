@@ -42,9 +42,9 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 // define which requests require authentication
                 .authorizeHttpRequests(auth -> auth
-                        // allow health and GraphQL endpoints without login
-                        .requestMatchers("/health", "/graphql", "/graphiql").permitAll()
-                        // all other endpoints require a valid JWT
+                        .requestMatchers("/health", "/actuator/health", "/actuator/info", "/graphql", "/graphiql")
+                        .permitAll()
+                        .requestMatchers("/internal/**").authenticated()
                         .anyRequest().authenticated())
                 // run JWT filter before Spring's username/password filter
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)

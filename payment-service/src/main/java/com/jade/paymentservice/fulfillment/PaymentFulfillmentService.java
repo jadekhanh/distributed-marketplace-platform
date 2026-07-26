@@ -46,6 +46,9 @@ public class PaymentFulfillmentService {
             paymentEventProducer.publishPaymentProcessed(new PaymentProcessedEvent(
                     savedPayment.getId(), savedPayment.getOrderId(), event.buyerId(), savedPayment.getTotalAmount()));
         } catch (Exception e) {
+            Payment failedPayment = new Payment(event.orderId(), event.totalAmount());
+            failedPayment.markFailed();
+            paymentRepository.save(failedPayment);
             paymentEventProducer
                     .publishPaymentFailed(new PaymentFailedEvent(event.orderId(), event.buyerId(), e.getMessage()));
         }

@@ -147,4 +147,13 @@ public class UserService {
         user.getRoles().remove(Role.SELLER);
         userRepository.save(user);
     }
+
+    /**
+     * Removes the SELLER role from the user (admin use only)
+     */
+    public void removeSellerRoleFromUser(@NonNull Long userId) {
+        User user = findById(userId);
+        user.getRoles().remove(Role.SELLER);
+        userRepository.save(user);
+    }
 }

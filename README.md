@@ -27,10 +27,18 @@ Developed by Phuong Khanh Tran (Jade Tran)
 - Shopping cart with Redis cache and stock validation
 - Checkout: cart → order → async inventory reserve → payment → confirmation
 - Order lifecycle: PENDING, PROCESSING, CONFIRMED, SHIPPED, DELIVERED, CANCELLED
+- Seller ship/deliver mutations publish Kafka events (`ORDER_SHIPPED`, `ORDER_DELIVERED`) for buyer notifications
 - Simulated payment processing and refunds
 - Inventory reserve / confirm / release with MySQL pessimistic locking
-- Product reviews with seller notifications
+- Product reviews with seller notifications; admin review moderation (`moderateDeleteReview`)
 - In-app notifications driven by Kafka events
+- `PRODUCT_UPDATED` Kafka event invalidates catalog and cart Redis caches across instances
+- Admin: list all orders, disable seller (`deactivateSeller`), view failed payments (`failedPayments`)
+- Deactivated sellers: products hidden from catalog/search, mutations blocked, SELLER role removed
+- Platform admin seeded via Flyway (`admin@marketplace.local` / `Admin123!`)
+- Kafka consumer idempotency via `processed_kafka_events` table per service
+- Dead-letter queue (`marketplace-dlq`) on all Kafka consumers with 2 retries
+- JWT required on all `/internal/**` routes (inventory-service and payment-service included)
 - DB-per-service (9 MySQL databases, no cross-service foreign keys)
 - Dead-letter queue for failed Kafka messages (order-service)
 
@@ -72,9 +80,10 @@ Each service is a separate Spring Boot app with its own MySQL database, JWT secu
 
 **Inside:**
 
-- `product/`, `category/` — entities and services
+- `product/`, `category/` — entities and services; publishes `PRODUCT_UPDATED` on update
 - `s3/` — S3Service, ImageUploadController (REST multipart upload)
 - `redis/` — ProductCacheService
+- `kafka/` — ProductEventProducer, ProductUpdatedConsumer (cache invalidation)
 - GraphQL — ProductQuery/Mutation, CategoryQuery/Mutation
 - `client/` — SellerServiceClient, InventoryServiceClient
 - `internal/` — InternalProductController
@@ -87,6 +96,7 @@ Each service is a separate Spring Boot app with its own MySQL database, JWT secu
 
 - `cart/` — Cart, CartItem, CartService
 - `redis/` — CartCacheService
+- `kafka/` — ProductUpdatedConsumer (invalidates carts containing updated products)
 - GraphQL — CartQuery, CartMutation
 - `client/` — CatalogServiceClient, InventoryServiceClient
 - `internal/` — InternalCartController (used by order-service at checkout)
@@ -158,18 +168,18 @@ Shared topic names (`KafkaTopics`) and event records used by all Kafka producers
 
 Controllers map HTTP requests to Java methods and return JSON. **`/internal`** routes are for **other microservices only** (not browser clients). Each service exposes what others need:
 
-| Service      | Controller                     | Endpoints (examples)             |
-| ------------ | ------------------------------ | -------------------------------- |
-| auth         | InternalUserController         | add/remove SELLER role           |
-| catalog      | InternalProductController      | get product, list by seller      |
-| catalog      | ImageUploadController          | POST product image (public REST) |
-| cart         | InternalCartController         | get/clear buyer cart             |
-| seller       | InternalSellerController       | get seller profile               |
-| order        | InternalOrderController        | orders by seller                 |
-| inventory    | InternalInventoryController    | validate, create, update stock   |
-| payment      | InternalPaymentController      | get payment by id or order       |
-| notification | InternalNotificationController | create notification              |
-| order        | HealthController               | GET `/health`                    |
+| Service      | Controller                     | Endpoints (examples)                                                 |
+| ------------ | ------------------------------ | -------------------------------------------------------------------- |
+| auth         | InternalUserController         | add/remove SELLER role; get user by id; admin remove SELLER for user |
+| catalog      | InternalProductController      | get product, list by seller                                          |
+| catalog      | ImageUploadController          | POST product image (public REST)                                     |
+| cart         | InternalCartController         | get/clear buyer cart                                                 |
+| seller       | InternalSellerController       | get seller profile                                                   |
+| order        | InternalOrderController        | orders by seller                                                     |
+| inventory    | InternalInventoryController    | validate, create, update stock                                       |
+| payment      | InternalPaymentController      | get payment by id or order; list failed (admin)                      |
+| notification | InternalNotificationController | create notification                                                  |
+| order        | HealthController               | GET `/health`                                                        |
 
 GraphQL uses `@Controller` resolvers too (e.g. `OrderGraphQLController` fills nested `buyer` and `product` fields when the client asks for them).
 
@@ -192,17 +202,28 @@ WebClient wrappers that call another service's `/internal/*` API and forward the
 
 Events are JSON messages on Kafka topics. **Producers** publish; **consumers** listen with `@KafkaListener`. Spring calls consumer methods automatically when a message arrives.
 
-| Topic                          | Published by      | Consumed by                                              | What happens                       |
-| ------------------------------ | ----------------- | -------------------------------------------------------- | ---------------------------------- |
-| `order-placed`                 | order-service     | inventory-service, notification-service                  | Reserve stock; notify buyer        |
-| `inventory-reserved`           | inventory-service | payment-service, order-service                           | Charge payment; order → PROCESSING |
-| `inventory-reservation-failed` | inventory-service | order-service, notification-service                      | Order → CANCELLED; notify buyer    |
-| `payment-processed`            | payment-service   | inventory-service, order-service, notification-service   | Confirm stock; order → CONFIRMED   |
-| `payment-failed`               | payment-service   | inventory-service, order-service, notification-service   | Release stock; order → CANCELLED   |
-| `order-cancelled`              | order-service     | inventory-service, payment-service, notification-service | Release stock / refund; notify     |
-| `review-added`                 | review-service    | notification-service                                     | Notify seller                      |
+| Topic                          | Published by         | Consumed by                                              | What happens                        |
+| ------------------------------ | -------------------- | -------------------------------------------------------- | ----------------------------------- |
+| `order-placed`                 | order-service        | inventory-service, notification-service                  | Reserve stock; notify buyer         |
+| `inventory-reserved`           | inventory-service    | payment-service, order-service                           | Charge payment; order → PROCESSING  |
+| `inventory-reservation-failed` | inventory-service    | order-service, notification-service                      | Order → CANCELLED; notify buyer     |
+| `payment-processed`            | payment-service      | inventory-service, order-service, notification-service   | Confirm stock; order → CONFIRMED    |
+| `payment-failed`               | payment-service      | inventory-service, order-service, notification-service   | Release stock; order → CANCELLED    |
+| `order-confirmed`              | order-service        | notification-service                                     | Notify buyer order is confirmed     |
+| `order-shipped`                | order-service        | notification-service                                     | Notify buyer order has shipped      |
+| `order-delivered`              | order-service        | notification-service                                     | Notify buyer order was delivered    |
+| `order-cancelled`              | order-service        | inventory-service, payment-service, notification-service | Release stock / refund; notify      |
+| `product-updated`              | catalog-service      | catalog-service, cart-service                            | Invalidate product/cart Redis cache |
+| `review-added`                 | review-service       | notification-service                                     | Notify seller                       |
+| `notification-created`         | notification-service | (published for downstream use)                           | Fired after a notification is saved |
+| `marketplace-dlq`              | any consumer         | ops / debugging                                          | Failed messages after retries       |
 
 Event classes live in `shared-kafka-events` (e.g. `OrderPlacedEvent`, `PaymentProcessedEvent`).
+
+### Kafka reliability
+
+- **Idempotency:** Each consuming service stores `(consumer_group, event_key)` in `processed_kafka_events` before skipping duplicate deliveries.
+- **DLQ:** `KafkaDlqListenerFactory` (in `shared-kafka-events`) retries failed messages twice (1s apart), then routes to `marketplace-dlq`.
 
 ---
 
@@ -263,6 +284,8 @@ flowchart TB
     Order -->|publish| Kafka
     Inv -->|publish/consume| Kafka
     Pay -->|publish/consume| Kafka
+    Catalog -->|publish/consume| Kafka
+    Cart -->|consume| Kafka
     Review -->|publish| Kafka
     Notif -->|consume| Kafka
 
@@ -300,6 +323,41 @@ sequenceDiagram
     O->>Cart: DELETE /internal/carts/me
 ```
 
+### Seller fulfillment flow
+
+```mermaid
+sequenceDiagram
+    participant S as Seller client
+    participant O as order-service
+    participant K as Kafka
+    participant N as notification-service
+
+    S->>O: GraphQL markOrderShipped
+    O->>O: order → SHIPPED
+    O->>K: ORDER_SHIPPED
+    K->>N: notify buyer
+
+    S->>O: GraphQL markOrderDelivered
+    O->>O: order → DELIVERED
+    O->>K: ORDER_DELIVERED
+    K->>N: notify buyer
+```
+
+### Product update cache invalidation
+
+```mermaid
+sequenceDiagram
+    participant C as catalog-service
+    participant K as Kafka
+    participant Cat as catalog Redis
+    participant Cart as cart-service
+
+    C->>C: updateProduct → remove local cache
+    C->>K: PRODUCT_UPDATED
+    K->>C: ProductUpdatedConsumer → remove product cache (other instances)
+    K->>Cart: ProductUpdatedConsumer → clear carts containing product
+```
+
 ### Per-service flows (short)
 
 **order-service**
@@ -326,6 +384,8 @@ Internal REST          → add/remove SELLER role (called by seller-service)
 GraphQL createProduct → SellerServiceClient (seller profile)
                       → save product → InventoryServiceClient (create stock)
                       → Redis cache update
+GraphQL updateProduct → save product → Redis cache remove → Kafka PRODUCT_UPDATED
+Kafka PRODUCT_UPDATED → ProductUpdatedConsumer → remove product from Redis (all instances)
 REST image upload     → S3 → save image URL on product
 ```
 
@@ -335,6 +395,7 @@ REST image upload     → S3 → save image URL on product
 GraphQL addToCart → CatalogServiceClient (product exists)
                  → InventoryServiceClient (stock ok) → save cart → Redis cache
 Internal GET /me  → order-service reads cart at checkout
+Kafka PRODUCT_UPDATED → ProductUpdatedConsumer → clear Redis cache for carts containing product
 ```
 
 **seller-service**
@@ -365,7 +426,7 @@ Internal REST GET        → order-service reads payment for GraphQL
 **notification-service**
 
 ```
-Kafka (order/payment/inventory/review events) → NotificationConsumer → save notification
+Kafka (order/payment/inventory/review/shipment events) → NotificationConsumer → save notification
 GraphQL → buyer/seller reads and marks notifications read
 Internal REST → order-service can also create notifications directly
 ```
@@ -376,7 +437,17 @@ Internal REST → order-service can also create notifications directly
 GraphQL createReview → CatalogServiceClient (product exists)
                      → SellerServiceClient (seller info)
                      → save review → Kafka REVIEW_ADDED → notification-service
+GraphQL moderateDeleteReview (admin) → delete any review
 ```
+
+### Admin GraphQL (requires ADMIN role)
+
+| Service | Operation              | Description                       |
+| ------- | ---------------------- | --------------------------------- |
+| order   | `findAllOrders`        | Lists all orders (buyers see own) |
+| order   | `failedPayments`       | Lists failed payment records      |
+| seller  | `deactivateSeller(id)` | Disables a seller profile         |
+| review  | `moderateDeleteReview` | Removes any review                |
 
 ---
 
@@ -395,6 +466,8 @@ Init script: `scripts/mysql-init-databases.sql`
 | `marketplace_inventory`    | inventory-service    | inventory, order_reservations           |
 | `marketplace_notification` | notification-service | notifications                           |
 | `marketplace_review`       | review-service       | reviews                                 |
+
+Consuming services also maintain a `processed_kafka_events` table for Kafka idempotency.
 
 Order line items store product name and seller id as snapshots — no FK to catalog or seller databases.
 
@@ -483,6 +556,16 @@ Health check: `http://localhost:8080/health`
 **Note:** Orders stay `PENDING` if inventory-service and payment-service are not running (Kafka checkout won't complete).
 
 Each service runs its own Flyway migrations on startup against its database.
+
+### Default admin account
+
+Flyway seed (`auth-service` `V2__seed_admin_user.sql`) creates:
+
+| Email                     | Password    | Roles        |
+| ------------------------- | ----------- | ------------ |
+| `admin@marketplace.local` | `Admin123!` | ADMIN, BUYER |
+
+Use this account to call admin GraphQL operations (`failedPayments`, `deactivateSeller`, `moderateDeleteReview`, admin `findAllOrders`). Change the password after first login in production.
 
 ### Run tests
 

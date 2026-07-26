@@ -32,7 +32,6 @@ public class SellerServiceClient {
      * Fetches the seller profile for the currently logged-in user
      */
     public SellerProfileDto getMySellerProfile() {
-        // send GET request to seller-service
         return webClient.get()
                 .uri("/internal/sellers/me") // internal endpoint for current seller
                 .headers(headers -> applyAuth(headers)) // forward JWT from current request
@@ -42,9 +41,17 @@ public class SellerServiceClient {
     }
 
     /**
-     * Copies the Authorization header from the current request into the outbound
-     * HTTP call
+     * Fetches a seller profile by id for catalog visibility checks
      */
+    public SellerProfileDto getSellerProfile(Long sellerProfileId) {
+        return webClient.get()
+                .uri("/internal/sellers/{id}", sellerProfileId) // internal seller lookup by profile id
+                .headers(headers -> applyAuth(headers)) // forward JWT from current request
+                .retrieve() // execute request and read response body
+                .bodyToMono(SellerProfileDto.class) // map JSON to seller profile DTO
+                .block(); // wait for HTTP call to finish
+    }
+
     private void applyAuth(org.springframework.http.HttpHeaders headers) {
         // read Bearer token from the incoming catalog-service request
         String authorization = AuthHeaderProvider.getAuthorizationHeader();
@@ -55,6 +62,6 @@ public class SellerServiceClient {
     }
 
     // seller profile fields returned by seller-service
-    public record SellerProfileDto(Long id, Long userId, String storeName) {
+    public record SellerProfileDto(Long id, Long userId, String storeName, boolean active) {
     }
 }

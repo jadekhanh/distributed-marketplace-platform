@@ -77,6 +77,7 @@ public class SellerService {
     @Transactional
     public SellerProfile updateSellerProfile(UpdateSellerProfileRequest request) {
         SellerProfile sellerProfile = getSellerProfile();
+        ensureSellerIsActive(sellerProfile);
 
         if (request.storeName() != null && !request.storeName().isBlank()) {
             boolean storeNameChanged = !request.storeName().equals(sellerProfile.getStoreName());
@@ -91,6 +92,30 @@ public class SellerService {
         }
 
         return sellerRepository.save(sellerProfile);
+    }
+
+    /**
+     * Blocks seller mutations when the seller profile is deactivated
+     */
+    private void ensureSellerIsActive(SellerProfile sellerProfile) {
+        if (!sellerProfile.isActive()) {
+            throw new ValidationException("Seller profile is deactivated");
+        }
+    }
+
+    /**
+     * Deactivates a seller profile and removes the SELLER role in auth-service
+     */
+    @Transactional
+    public SellerProfile deactivateSellerProfile(Long id) {
+        SellerProfile sellerProfile = findById(id);
+        if (!sellerProfile.isActive()) {
+            throw new ValidationException("Seller profile is already inactive");
+        }
+        sellerProfile.deactivate();
+        SellerProfile savedProfile = sellerRepository.save(sellerProfile);
+        authServiceClient.removeSellerRoleForUser(savedProfile.getUserId());
+        return savedProfile;
     }
 
     /**

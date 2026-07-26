@@ -94,9 +94,9 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 // define which requests to authorize
                 .authorizeHttpRequests(auth -> auth
-                        // allow these endpoints without login / JWT
-                        .requestMatchers("/health", "/graphql", "/graphiql").permitAll()
-                        // other endpoints must login / JWT
+                        .requestMatchers("/health", "/actuator/health", "/actuator/info", "/graphql", "/graphiql")
+                        .permitAll()
+                        .requestMatchers("/internal/**").authenticated()
                         .anyRequest().authenticated())
                 // register custom Authentication provider
                 .authenticationProvider(authenticationProvider())

@@ -29,4 +29,10 @@ public class PaymentQuery {
     public PaymentDto paymentByOrder(@Valid @Argument Long orderId) {
         return paymentService.findByOrderIdForCurrentUser(orderId);
     }
+
+    @QueryMapping
+    @PreAuthorize("hasRole('ADMIN')")
+    public java.util.List<PaymentDto> failedPayments() {
+        return paymentService.findAllFailedForAdmin();
+    }
 }

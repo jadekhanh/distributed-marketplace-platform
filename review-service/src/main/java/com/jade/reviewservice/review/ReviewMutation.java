@@ -23,7 +23,7 @@ public class ReviewMutation {
     }
 
     /**
-     * Create a review for a product
+     * Creates a review for a product
      */
     @MutationMapping
     @PreAuthorize("isAuthenticated()")
@@ -32,7 +32,7 @@ public class ReviewMutation {
     }
 
     /**
-     * Update a review for a product
+     * Updates a review owned by the current user
      */
     @MutationMapping
     @PreAuthorize("isAuthenticated()")
@@ -41,12 +41,21 @@ public class ReviewMutation {
     }
 
     /**
-     * Delete a review for a product
+     * Deletes a review owned by the current user
      */
     @MutationMapping
     @PreAuthorize("isAuthenticated()")
     public boolean deleteReview(@Valid @Argument Long reviewId) {
         return reviewService.deleteReview(reviewId);
+    }
+
+    /**
+     * Deletes a review by an admin
+     */
+    @MutationMapping
+    @PreAuthorize("hasRole('ADMIN')")
+    public boolean moderateDeleteReview(@Valid @Argument Long reviewId) {
+        return reviewService.moderateDeleteReview(reviewId);
     }
 
 }

@@ -14,4 +14,11 @@
     <artifactId>shared-kafka-events</artifactId>
     <name>shared-kafka-events</name>
 
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+        </dependency>
+    </dependencies>
+
 </project>

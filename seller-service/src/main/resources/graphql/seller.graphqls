@@ -3,6 +3,7 @@ type SellerProfile {
   user: User!
   storeName: String!
   description: String!
+  active: Boolean!
   createdAt: String!
 }
 
@@ -35,4 +36,5 @@ extend type Mutation {
   createSellerProfile(request: CreateSellerProfileRequest!): SellerProfile!
   updateMySellerProfile(request: UpdateSellerProfileRequest!): SellerProfile!
   deleteMySellerProfile: Boolean!
+  deactivateSeller(id: ID!): SellerProfile!
 }

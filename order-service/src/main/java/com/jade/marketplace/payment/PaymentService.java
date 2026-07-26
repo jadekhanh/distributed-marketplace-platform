@@ -36,4 +36,11 @@ public class PaymentService {
         orderService.findByIdForCurrentUser(orderId);
         return paymentServiceClient.getPaymentByOrderId(orderId);
     }
+
+    /**
+     * Returns all failed payments for admin visibility
+     */
+    public java.util.List<PaymentDto> findAllFailedForAdmin() {
+        return paymentServiceClient.getFailedPayments();
+    }
 }

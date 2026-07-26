@@ -21,4 +21,5 @@ type Payment {
 extend type Query {
   payment(paymentId: ID!): Payment!
   paymentByOrder(orderId: ID!): Payment!
+  failedPayments: [Payment!]!
 }

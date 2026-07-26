@@ -29,6 +29,9 @@ public class SellerProfile {
     @Column(nullable = false)
     private LocalDateTime createdAt;
 
+    @Column(nullable = false)
+    private boolean active = true;
+
     public SellerProfile() {
     }
 
@@ -37,6 +40,7 @@ public class SellerProfile {
         this.storeName = storeName;
         this.description = description;
         this.createdAt = LocalDateTime.now();
+        this.active = true;
     }
 
     public Long getId() {
@@ -69,5 +73,13 @@ public class SellerProfile {
 
     public void setDescription(String description) {
         this.description = description;
+    }
+
+    public boolean isActive() {
+        return active;
+    }
+
+    public void deactivate() {
+        this.active = false;
     }
 }

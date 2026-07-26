@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 
 import com.jade.notificationservice.exception.ForbiddenException;
 import com.jade.notificationservice.exception.ResourceNotFoundException;
+import com.jade.notificationservice.kafka.NotificationEventProducer;
 import com.jade.notificationservice.security.AuthenticatedUser;
 
 import jakarta.transaction.Transactional;
@@ -17,16 +18,21 @@ import jakarta.transaction.Transactional;
 public class NotificationService {
 
     private final NotificationRepository notificationRepository;
+    private final NotificationEventProducer notificationEventProducer;
 
-    public NotificationService(NotificationRepository notificationRepository) {
+    public NotificationService(NotificationRepository notificationRepository,
+            NotificationEventProducer notificationEventProducer) {
         this.notificationRepository = notificationRepository;
+        this.notificationEventProducer = notificationEventProducer;
     }
 
     /**
      * Creates an in-app notification for a user
      */
     public Notification createNotificationForUser(@NonNull Long userId, NotificationType type, String message) {
-        return notificationRepository.save(new Notification(userId, type, message));
+        Notification saved = notificationRepository.save(new Notification(userId, type, message));
+        notificationEventProducer.publishNotificationCreated(saved);
+        return saved;
     }
 
     /**

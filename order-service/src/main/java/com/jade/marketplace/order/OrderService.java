@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
 
+import org.springframework.data.domain.Sort;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
 
@@ -21,8 +22,10 @@ import com.jade.marketplace.exception.ValidationException;
 import com.jade.marketplace.kafka.producer.OrderEventProducer;
 import com.jade.marketplace.security.AuthenticatedUser;
 import com.jade.marketplace.shared.kafka.events.OrderCancelledEvent;
+import com.jade.marketplace.shared.kafka.events.OrderDeliveredEvent;
 import com.jade.marketplace.shared.kafka.events.OrderLineItemEvent;
 import com.jade.marketplace.shared.kafka.events.OrderPlacedEvent;
+import com.jade.marketplace.shared.kafka.events.OrderShippedEvent;
 import com.jade.marketplace.shipping.PlaceOrderRequest;
 import com.jade.marketplace.shipping.ShippingAddress;
 import com.jade.marketplace.shipping.ShippingAddressService;
@@ -39,7 +42,6 @@ public class OrderService {
     private final UserService userService;
     private final SellerServiceClient sellerServiceClient;
     private final ShippingAddressService shippingAddressService;
-    private final NotificationServiceClient notificationServiceClient;
     private final OrderEventProducer orderEventProducer;
     private final InventoryServiceClient inventoryServiceClient;
 
@@ -57,7 +59,6 @@ public class OrderService {
         this.userService = userService;
         this.sellerServiceClient = sellerServiceClient;
         this.shippingAddressService = shippingAddressService;
-        this.notificationServiceClient = notificationServiceClient;
         this.orderEventProducer = orderEventProducer;
         this.inventoryServiceClient = inventoryServiceClient;
     }
@@ -93,6 +94,9 @@ public class OrderService {
      */
     public List<Order> findAllOrders() {
         AuthenticatedUser user = userService.getCurrentUser();
+        if (user.getRoles().contains(Role.ADMIN)) {
+            return orderRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt"));
+        }
         return orderRepository.findByBuyerIdOrderByCreatedAtDesc(user.getId());
     }
 
@@ -186,10 +190,8 @@ public class OrderService {
         order.setStatus(OrderStatus.SHIPPED);
         Order savedOrder = orderRepository.save(order);
 
-        notificationServiceClient.createNotificationForUser(
-                savedOrder.getBuyerId(),
-                "ORDER_CONFIRMED",
-                "Your order #" + savedOrder.getId() + " has shipped.");
+        orderEventProducer.publishOrderShipped(
+                new OrderShippedEvent(savedOrder.getId(), savedOrder.getBuyerId()));
 
         return savedOrder;
     }
@@ -206,10 +208,8 @@ public class OrderService {
         order.setStatus(OrderStatus.DELIVERED);
         Order savedOrder = orderRepository.save(order);
 
-        notificationServiceClient.createNotificationForUser(
-                savedOrder.getBuyerId(),
-                "ORDER_CONFIRMED",
-                "Your order #" + savedOrder.getId() + " was delivered.");
+        orderEventProducer.publishOrderDelivered(
+                new OrderDeliveredEvent(savedOrder.getId(), savedOrder.getBuyerId()));
 
         return savedOrder;
     }

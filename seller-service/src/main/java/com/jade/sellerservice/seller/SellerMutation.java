@@ -49,4 +49,13 @@ public class SellerMutation {
         return sellerService.deleteSellerProfile();
     }
 
+    /**
+     * Deactivates a seller profile by an admin
+     */
+    @MutationMapping
+    @PreAuthorize("hasRole('ADMIN')")
+    public SellerProfile deactivateSeller(@Argument Long id) {
+        return sellerService.deactivateSellerProfile(id);
+    }
+
 }
