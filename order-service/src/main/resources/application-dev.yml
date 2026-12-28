@@ -1,4 +1,7 @@
 spring:
+  graphql:
+    graphiql:
+      enabled: true   # GraphiQL is a development tool; disabled unless the dev profile or GRAPHIQL_ENABLED is set
   jpa:
     show-sql: true
     properties:

@@ -1,5 +1,6 @@
 package com.jade.marketplace.internal;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import java.util.List;
 
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,6 +33,7 @@ public class InternalOrderController {
      * Returns all orders that contain items sold by the given seller profile
      */
     @GetMapping("/by-seller/{sellerProfileId}")
+    @PreAuthorize("hasAuthority('SERVICE_seller-service')")
     public List<SellerOrderResponse> getOrdersBySeller(@PathVariable Long sellerProfileId) {
         return orderRepository.findBySellerProfileIdOrderByCreatedAtDesc(sellerProfileId).stream()
                 .map(order -> this.toResponse(order))

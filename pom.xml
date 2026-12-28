@@ -20,6 +20,7 @@
 
     <modules>
         <module>shared-kafka-events</module>
+        <module>shared-internal-auth</module>
         <module>order-service</module>
         <module>inventory-service</module>
         <module>payment-service</module>

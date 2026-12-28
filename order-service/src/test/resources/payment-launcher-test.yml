@@ -1,0 +1,27 @@
+# Explicit, uniquely named configuration for the in-process payment-service context.
+# Loaded via --spring.config.name=payment-launcher-test so that order-service's
+# application.yml / application-test.yml (same file names) are NOT picked up.
+# Datasource, Kafka bootstrap servers, JWT key and port are passed as command-line
+# arguments by DistributedServicesTestLauncher.
+spring:
+  application:
+    name: payment-service
+  jpa:
+    open-in-view: false
+  kafka:
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    consumer:
+      group-id: payment-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.jade.marketplace.shared.kafka.events"
+
+# Synthetic, test-only service-to-service keys (not real credentials)
+internal-auth:
+  service-name: payment-service
+  callers:
+    order-service: test-only-synthetic-internal-key-order-service-0123456789abcdef

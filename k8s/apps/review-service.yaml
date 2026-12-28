@@ -43,6 +43,11 @@ spec:
                 secretKeyRef:
                   name: marketplace-secrets
                   key: JWT_SECRET
+            - name: INTERNAL_AUTH_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: marketplace-secrets
+                  key: INTERNAL_AUTH_KEY_REVIEW_SERVICE
           readinessProbe:
             httpGet:
               path: /actuator/health

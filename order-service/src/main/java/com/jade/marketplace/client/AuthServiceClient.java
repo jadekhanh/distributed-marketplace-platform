@@ -1,6 +1,9 @@
 package com.jade.marketplace.client;
 
 import org.springframework.beans.factory.annotation.Value;
+
+import com.jade.internalauth.InternalServiceTokens;
+import com.jade.internalauth.ServiceAuthExchangeFilter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -14,8 +17,12 @@ public class AuthServiceClient {
     private final WebClient webClient;
 
     public AuthServiceClient(WebClient.Builder webClientBuilder,
+            InternalServiceTokens internalServiceTokens,
             @Value("${services.auth-service.url}") String baseUrl) {
-        this.webClient = webClientBuilder.baseUrl(baseUrl).build();
+        // clone: the builder bean may be shared; the filter must stay specific to this target
+        this.webClient = webClientBuilder.clone().baseUrl(baseUrl)
+                .filter(ServiceAuthExchangeFilter.forAudience(internalServiceTokens, "auth-service")) // signed service identity
+                .build();
     }
 
     public UserDto getUserById(Long userId) {

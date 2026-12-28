@@ -4,6 +4,9 @@ import java.math.BigDecimal;
 import java.util.List;
 
 import org.springframework.beans.factory.annotation.Value;
+
+import com.jade.internalauth.InternalServiceTokens;
+import com.jade.internalauth.ServiceAuthExchangeFilter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -25,9 +28,13 @@ public class CatalogServiceClient {
      * Builds a WebClient pointing at catalog-service
      */
     public CatalogServiceClient(WebClient.Builder webClientBuilder,
+            InternalServiceTokens internalServiceTokens,
             @Value("${services.catalog-service.url}") String baseUrl) {
         // create HTTP client using catalog-service URL from application.yml
-        this.webClient = webClientBuilder.baseUrl(baseUrl).build();
+        // clone: the builder bean may be shared; the filter must stay specific to this target
+        this.webClient = webClientBuilder.clone().baseUrl(baseUrl)
+                .filter(ServiceAuthExchangeFilter.forAudience(internalServiceTokens, "catalog-service")) // signed service identity
+                .build();
     }
 
     /**

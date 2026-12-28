@@ -1,5 +1,6 @@
 package com.jade.catalogservice.s3;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -31,6 +32,7 @@ public class ImageUploadController {
      * Uploads an image for a product and attaches image url to that product
      */
     @PostMapping("/{productId}/images")
+    @PreAuthorize("hasRole('SELLER')") // ownership of the product is then checked in ImageUploadService
     public Product uploadProductImage(@PathVariable Long productId, @RequestParam("file") MultipartFile file) {
         return imageUploadService.uploadProductImage(productId, file);
     }

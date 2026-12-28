@@ -4,7 +4,7 @@ spring:
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:marketplace_catalog}
     username: ${MYSQL_USER:root}
-    password: ${MYSQL_PASSWORD:root}
+    password: ${MYSQL_PASSWORD}
   jpa:
     hibernate:
       ddl-auto: validate
@@ -29,11 +29,11 @@ spring:
         spring.json.trusted.packages: "com.jade.marketplace.shared.kafka.events"
   graphql:
     graphiql:
-      enabled: true
+      enabled: ${GRAPHIQL_ENABLED:false}
 server:
   port: ${SERVER_PORT:8084}
 jwt:
-  secret: ${JWT_SECRET:jade-is-super-secret-and-plushies-are-super-noisy}
+  secret: ${JWT_SECRET}
   expiration-ms: ${JWT_EXPIRATION_MS:86400000}
 services:
   seller-service:
@@ -49,3 +49,13 @@ aws:
   region: ${AWS_REGION:us-east-2}
   s3:
     bucket: ${AWS_S3_BUCKET:jade-and-plushies-gang-marketplace}
+
+# Service-to-service authentication for /internal/** (see README "Internal service authentication")
+internal-auth:
+  service-name: catalog-service
+  signing-key: ${INTERNAL_AUTH_SIGNING_KEY:}
+  require-signing-key: true
+  callers:
+    cart-service: ${INTERNAL_AUTH_KEY_CART_SERVICE:}
+    review-service: ${INTERNAL_AUTH_KEY_REVIEW_SERVICE:}
+    seller-service: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:}

@@ -76,3 +76,11 @@ test-output/
 # Docker (local overrides; keep docker-compose.yml tracked)
 docker-compose.override.yml
 docker-compose.*.local.yml
+
+# Kubernetes secrets (keep only the sanitized template tracked)
+k8s/secret.yaml
+k8s/secret.*.yaml
+!k8s/secret.example.yaml
+*.rendered.yaml
+*-secret.yaml
+secrets/

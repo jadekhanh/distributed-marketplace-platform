@@ -1,15 +1,39 @@
 type SellerProfile {
   id: ID!
-  user: User!
+  # id of the owning user in auth-service (no nested user object is resolved by this service)
+  userId: ID!
   storeName: String!
   description: String!
   active: Boolean!
   createdAt: String!
 }
 
+# Dashboard shapes mirror the internal DTOs this service already receives from order-service and catalog-service
+type SellerOrderItem {
+  productId: ID!
+  productName: String
+  sellerProfileId: ID!
+  quantity: Int!
+  unitPrice: Float!
+}
+
+type SellerOrder {
+  id: ID!
+  status: String!
+  createdAt: String
+  items: [SellerOrderItem!]!
+}
+
+type SellerProduct {
+  id: ID!
+  name: String
+  price: Float
+  quantity: Int
+}
+
 type SellerDashboard {
-  orders: [Order!]!
-  products: [Product!]!
+  orders: [SellerOrder!]!
+  products: [SellerProduct!]!
   totalRevenue: Float!
   totalOrders: Int!
   pendingFulfillmentCount: Int!

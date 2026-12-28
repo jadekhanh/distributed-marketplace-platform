@@ -1,6 +1,9 @@
 package com.jade.marketplace.client;
 
 import org.springframework.beans.factory.annotation.Value;
+
+import com.jade.internalauth.InternalServiceTokens;
+import com.jade.internalauth.ServiceAuthExchangeFilter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -23,9 +26,13 @@ public class CartServiceClient {
      * Builds a WebClient pointing at cart-service
      */
     public CartServiceClient(WebClient.Builder webClientBuilder,
+            InternalServiceTokens internalServiceTokens,
             @Value("${services.cart-service.url}") String baseUrl) {
         // create HTTP client using cart-service URL from application.yml
-        this.webClient = webClientBuilder.baseUrl(baseUrl).build();
+        // clone: the builder bean may be shared; the filter must stay specific to this target
+        this.webClient = webClientBuilder.clone().baseUrl(baseUrl)
+                .filter(ServiceAuthExchangeFilter.forAudience(internalServiceTokens, "cart-service")) // signed service identity
+                .build();
     }
 
     /**

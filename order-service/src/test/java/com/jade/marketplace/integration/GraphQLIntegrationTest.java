@@ -9,8 +9,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.graphql.tester.AutoConfigureGraphQlTester;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.graphql.test.tester.HttpGraphQlTester;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
+import org.springframework.kafka.core.ConsumerFactory;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.annotation.DirtiesContext.ClassMode;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import com.jade.marketplace.order.Order;
 import com.jade.marketplace.order.OrderRepository;
@@ -20,10 +25,24 @@ import com.jade.marketplace.security.JwtService;
 /**
  * Integration test for GraphQL order queries with JWT authentication
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        // this test does not use Kafka: no Kafka client (producer, consumer, admin) is created at all
+        "spring.autoconfigure.exclude=" + IsolatedTestEnvironmentGuard.KAFKA_AUTOCONFIG })
+@DirtiesContext(classMode = ClassMode.AFTER_CLASS)
 @AutoConfigureGraphQlTester
-@ActiveProfiles("test")
+@IsolatedOrderTest(properties = "spring.datasource.url=jdbc:h2:mem:graphql_it")
 public class GraphQLIntegrationTest {
+
+    // KafkaAutoConfiguration is excluded, so the application's own Kafka beans get inert mocks:
+    // no listener container, producer, consumer or admin client can exist in this context
+    @MockitoBean
+    private KafkaListenerEndpointRegistry kafkaListenerEndpointRegistry;
+
+    @MockitoBean
+    private KafkaTemplate<String, Object> kafkaTemplate;
+
+    @MockitoBean
+    private ConsumerFactory<String, Object> consumerFactory;
 
     // sends GraphQL requests to order-service during the test
     @Autowired

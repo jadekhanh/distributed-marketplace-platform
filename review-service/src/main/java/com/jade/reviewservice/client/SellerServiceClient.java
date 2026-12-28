@@ -1,6 +1,9 @@
 package com.jade.reviewservice.client;
 
 import org.springframework.beans.factory.annotation.Value;
+
+import com.jade.internalauth.InternalServiceTokens;
+import com.jade.internalauth.ServiceAuthExchangeFilter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -23,9 +26,13 @@ public class SellerServiceClient {
      * Builds a WebClient pointing at seller-service
      */
     public SellerServiceClient(WebClient.Builder webClientBuilder,
+            InternalServiceTokens internalServiceTokens,
             @Value("${services.seller-service.url}") String baseUrl) {
         // create HTTP client using seller-service URL from application.yml
-        this.webClient = webClientBuilder.baseUrl(baseUrl).build();
+        // clone: the builder bean may be shared; the filter must stay specific to this target
+        this.webClient = webClientBuilder.clone().baseUrl(baseUrl)
+                .filter(ServiceAuthExchangeFilter.forAudience(internalServiceTokens, "seller-service")) // signed service identity
+                .build();
     }
 
     /**

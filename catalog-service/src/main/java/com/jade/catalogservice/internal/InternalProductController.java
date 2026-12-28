@@ -1,5 +1,6 @@
 package com.jade.catalogservice.internal;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import java.math.BigDecimal;
 import java.util.List;
 
@@ -33,6 +34,7 @@ public class InternalProductController {
      * Returns one product by id for cart, review, and checkout validation
      */
     @GetMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('SERVICE_cart-service','SERVICE_review-service')")
     public ProductResponse getProduct(@PathVariable @NonNull Long id) {
         Product product = productService.findById(id);
         return toResponse(product);
@@ -42,6 +44,7 @@ public class InternalProductController {
      * Returns all products listed by a seller for the seller dashboard
      */
     @GetMapping("/by-seller/{sellerId}")
+    @PreAuthorize("hasAuthority('SERVICE_seller-service')")
     public List<ProductSummaryResponse> getProductsBySeller(@PathVariable Long sellerId) {
         return productService.findAllProductsBySeller(sellerId).stream()
                 .map(product -> new ProductSummaryResponse(

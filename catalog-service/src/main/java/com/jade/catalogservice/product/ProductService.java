@@ -184,6 +184,14 @@ public class ProductService {
         Product product = findById(productId);
         validateCurrentUserIsProductOwner(product);
 
+        // resolve the new category before changing anything or calling inventory-service
+        Category newCategory = null;
+        if (request.categoryId() != null) {
+            Long newCategoryId = request.categoryId();
+            newCategory = categoryRepository.findById(newCategoryId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Category not found with id: " + newCategoryId));
+        }
+
         if (request.name() != null && !request.name().isBlank()) {
             product.setName(request.name());
         }
@@ -201,8 +209,8 @@ public class ProductService {
             inventoryServiceClient.updateAvailableQuantity(productId, request.quantity());
         }
 
-        if (request.category() != null) {
-            product.setCategory(request.category());
+        if (newCategory != null) {
+            product.setCategory(newCategory);
         }
 
         if (request.urls() != null) {

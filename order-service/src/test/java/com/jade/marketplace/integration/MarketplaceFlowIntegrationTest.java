@@ -1,5 +1,6 @@
 package com.jade.marketplace.integration;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -8,6 +9,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 
@@ -21,9 +23,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
 import org.springframework.graphql.test.tester.HttpGraphQlTester;
 import org.springframework.kafka.test.context.EmbeddedKafka;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.annotation.DirtiesContext.ClassMode;
 import org.springframework.lang.NonNull;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import com.jade.marketplace.client.CartDto;
@@ -42,9 +45,13 @@ import com.jade.marketplace.security.JwtService;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureHttpGraphQlTester
-@EmbeddedKafka(partitions = 1, bootstrapServersProperty = "spring.kafka.bootstrap-servers")
-@ActiveProfiles("test")
+@EmbeddedKafka(partitions = 1)
+@IsolatedOrderTest(properties = "spring.datasource.url=jdbc:h2:mem:flow_order_it")
+@DirtiesContext(classMode = ClassMode.AFTER_CLASS)
 public class MarketplaceFlowIntegrationTest {
+
+    // owned by this test class: created in @BeforeAll, always closed in @AfterAll
+    private static DistributedServicesTestLauncher distributedServices;
 
     // sends GraphQL requests to order-service during the test
     @Autowired
@@ -72,13 +79,16 @@ public class MarketplaceFlowIntegrationTest {
     // start inventory-service and payment-service in-process before all tests run
     @BeforeAll
     static void startDistributedServices(@Autowired Environment environment) {
-        DistributedServicesTestLauncher.start(environment);
+        distributedServices = DistributedServicesTestLauncher.start(environment);
     }
 
     // stop the in-process services after all tests finish
     @AfterAll
     static void stopDistributedServices() {
-        DistributedServicesTestLauncher.stop();
+        if (distributedServices != null) {
+            distributedServices.close();
+            distributedServices = null;
+        }
     }
 
     // clear orders table before each test for a clean checkout run
@@ -87,25 +97,19 @@ public class MarketplaceFlowIntegrationTest {
         orderRepository.deleteAll();
     }
 
-    // poll the database until the order reaches the expected async status
-    private Order waitForOrderStatus(@NonNull Long orderId, OrderStatus expectedStatus) throws InterruptedException {
-        // try up to 50 times because Kafka processing is async
-        for (int attempt = 0; attempt < 50; attempt++) {
-            // load the latest order row from MySQL
-            Order order = orderRepository.findById(orderId).orElseThrow();
-            // stop waiting once inventory and payment events finished
-            if (order.getStatus() == expectedStatus) {
-                return order;
-            }
-            // wait 200 ms before checking again
-            Thread.sleep(200);
-        }
-        // fail the test if async checkout never completed
-        throw new IllegalStateException("Order " + orderId + " did not reach status " + expectedStatus);
+    // wait (bounded) until the order reaches the expected async status
+    private Order waitForOrderStatus(@NonNull Long orderId, OrderStatus expectedStatus) {
+        await().alias("order " + orderId + " to reach status " + expectedStatus)
+                .atMost(Duration.ofSeconds(60))
+                .pollInterval(Duration.ofMillis(200))
+                .untilAsserted(() -> assertEquals(expectedStatus,
+                        orderRepository.findById(orderId).orElseThrow().getStatus(),
+                        "current status of order " + orderId));
+        return orderRepository.findById(orderId).orElseThrow();
     }
 
     @Test
-    void placeOrder_shouldConfirmAfterKafkaProcessing() throws InterruptedException {
+    void placeOrder_shouldConfirmAfterKafkaProcessing() {
         // test buyer id stored on the order
         Long buyerId = 42L;
 

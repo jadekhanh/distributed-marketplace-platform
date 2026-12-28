@@ -1,12 +1,16 @@
 package com.jade.reviewservice.security;
 
 import org.springframework.context.annotation.Bean;
+
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 /**
@@ -39,11 +43,15 @@ public class SecurityConfig {
                 })
                 // use stateless sessions because JWT already carries auth proof
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                // answer 401 (not 403) when no valid credentials were presented
+                .exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 // define which requests require authentication
                 .authorizeHttpRequests(auth -> auth
+                        // let the container's error dispatch render the original status (401/403/404) instead of re-authenticating it
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers("/health", "/actuator/health", "/actuator/info", "/graphql", "/graphiql")
                         .permitAll()
-                        .requestMatchers("/internal/**").authenticated()
+                        .requestMatchers("/internal/**").denyAll()
                         .anyRequest().authenticated())
                 // run JWT filter before Spring's username/password filter
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)

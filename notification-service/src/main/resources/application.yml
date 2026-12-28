@@ -4,7 +4,7 @@ spring:
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:marketplace_notification}
     username: ${MYSQL_USER:root}
-    password: ${MYSQL_PASSWORD:root}
+    password: ${MYSQL_PASSWORD}
   jpa:
     hibernate:
       ddl-auto: validate
@@ -13,7 +13,7 @@ spring:
     enabled: true
   graphql:
     graphiql:
-      enabled: true
+      enabled: ${GRAPHIQL_ENABLED:false}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
@@ -28,10 +28,16 @@ spring:
 server:
   port: ${SERVER_PORT:8087}
 jwt:
-  secret: ${JWT_SECRET:jade-is-super-secret-and-plushies-are-super-noisy}
+  secret: ${JWT_SECRET}
   expiration-ms: ${JWT_EXPIRATION_MS:86400000}
 management:
   endpoints:
     web:
       exposure:
         include: health,info
+
+# Service-to-service authentication for /internal/** (see README "Internal service authentication")
+internal-auth:
+  service-name: notification-service
+  callers:
+    order-service: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:}

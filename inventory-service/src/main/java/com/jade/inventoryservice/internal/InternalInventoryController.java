@@ -1,5 +1,6 @@
 package com.jade.inventoryservice.internal;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,6 +36,7 @@ public class InternalInventoryController {
      * Checks that enough stock exists before a cart change or order placement
      */
     @PostMapping("/validate")
+    @PreAuthorize("hasAnyAuthority('SERVICE_order-service','SERVICE_cart-service')")
     public ResponseEntity<Void> validateStock(@RequestBody ValidateStockRequest request) {
         inventoryValidationService.validateAvailableStock(request.productId(), request.quantity());
         return ResponseEntity.noContent().build();
@@ -44,6 +46,7 @@ public class InternalInventoryController {
      * Creates initial inventory rows when catalog-service adds a new product
      */
     @PostMapping
+    @PreAuthorize("hasAuthority('SERVICE_catalog-service')")
     public ResponseEntity<Void> createInventory(@RequestBody CreateInventoryRequest request) {
         inventoryManagementService.createInventory(request.productId(), request.quantity());
         return ResponseEntity.status(HttpStatus.CREATED).build();
@@ -54,6 +57,7 @@ public class InternalInventoryController {
      * catalog-service
      */
     @PutMapping("/{productId}")
+    @PreAuthorize("hasAuthority('SERVICE_catalog-service')")
     public ResponseEntity<Void> updateAvailableQuantity(@PathVariable Long productId,
             @RequestBody UpdateQuantityRequest request) {
         inventoryManagementService.updateAvailableQuantity(productId, request.quantity());

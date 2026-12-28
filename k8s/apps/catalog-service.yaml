@@ -43,16 +43,26 @@ spec:
                 secretKeyRef:
                   name: marketplace-secrets
                   key: JWT_SECRET
-            - name: AWS_ACCESS_KEY_ID
+            - name: INTERNAL_AUTH_SIGNING_KEY
               valueFrom:
                 secretKeyRef:
                   name: marketplace-secrets
-                  key: AWS_ACCESS_KEY_ID
-            - name: AWS_SECRET_ACCESS_KEY
+                  key: INTERNAL_AUTH_KEY_CATALOG_SERVICE
+            - name: INTERNAL_AUTH_KEY_CART_SERVICE
               valueFrom:
                 secretKeyRef:
                   name: marketplace-secrets
-                  key: AWS_SECRET_ACCESS_KEY
+                  key: INTERNAL_AUTH_KEY_CART_SERVICE
+            - name: INTERNAL_AUTH_KEY_REVIEW_SERVICE
+              valueFrom:
+                secretKeyRef:
+                  name: marketplace-secrets
+                  key: INTERNAL_AUTH_KEY_REVIEW_SERVICE
+            - name: INTERNAL_AUTH_KEY_SELLER_SERVICE
+              valueFrom:
+                secretKeyRef:
+                  name: marketplace-secrets
+                  key: INTERNAL_AUTH_KEY_SELLER_SERVICE
           readinessProbe:
             httpGet:
               path: /actuator/health

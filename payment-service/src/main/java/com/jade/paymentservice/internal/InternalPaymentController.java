@@ -34,7 +34,7 @@ public class InternalPaymentController {
      * Returns all failed payments for admin visibility
      */
     @GetMapping("/failed")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAuthority('SERVICE_order-service') and hasRole('ADMIN')")
     public List<PaymentResponse> getFailedPayments() {
         return paymentRepository.findByStatusOrderByCreatedAtDesc(PaymentStatus.FAILED).stream()
                 .map(this::toResponse)
@@ -45,6 +45,7 @@ public class InternalPaymentController {
      * Returns a payment record by its primary id
      */
     @GetMapping("/{paymentId}")
+    @PreAuthorize("hasAuthority('SERVICE_order-service')")
     public PaymentResponse getPayment(@PathVariable Long paymentId) {
         // toResponse = maps a Payment entity to JSON response shape
         return toResponse(findPayment(paymentId));
@@ -54,6 +55,7 @@ public class InternalPaymentController {
      * Returns the payment linked to a specific order id
      */
     @GetMapping("/by-order/{orderId}")
+    @PreAuthorize("hasAuthority('SERVICE_order-service')")
     public PaymentResponse getPaymentByOrder(@PathVariable Long orderId) {
         // find payment by order id
         Payment payment = paymentRepository.findByOrderId(orderId)

@@ -1,5 +1,6 @@
 package com.jade.authservice.internal;
 
+import com.jade.internalauth.InternalAuthorization;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -35,6 +36,7 @@ public class InternalUserController {
      * Returns a user by id for cross-service GraphQL resolution
      */
     @GetMapping("/{id}")
+    @PreAuthorize("hasAuthority('SERVICE_order-service')")
     public UserResponse getUserById(@PathVariable Long id) {
         return toResponse(userService.findById(id));
     }
@@ -43,6 +45,7 @@ public class InternalUserController {
      * Grants the SELLER role to the user identified by the forwarded JWT
      */
     @PostMapping("/me/roles/seller")
+    @PreAuthorize("hasAuthority('SERVICE_seller-service')" + " and " + InternalAuthorization.END_USER)
     public ResponseEntity<Void> addSellerRole() {
         // Update the user's roles to include the SELLER role
         userService.addSellerRoleToCurrentUser();
@@ -56,6 +59,7 @@ public class InternalUserController {
      * Removes the SELLER role from the user identified by the forwarded JWT
      */
     @DeleteMapping("/me/roles/seller")
+    @PreAuthorize("hasAuthority('SERVICE_seller-service')" + " and " + InternalAuthorization.END_USER)
     public ResponseEntity<Void> removeSellerRole() {
         // Remove the SELLER role from the user's roles
         userService.removeSellerRoleFromCurrentUser();
@@ -69,7 +73,7 @@ public class InternalUserController {
      * Removes the SELLER role from the user identified by the user id
      */
     @DeleteMapping("/{userId}/roles/seller")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAuthority('SERVICE_seller-service') and hasRole('ADMIN')")
     public ResponseEntity<Void> removeSellerRoleForUser(@PathVariable Long userId) {
         userService.removeSellerRoleFromUser(userId);
         return ResponseEntity.noContent().build();

@@ -1,19 +1,22 @@
 package com.jade.authservice.security;
 
 import org.springframework.context.annotation.Bean;
+
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.AuthenticationProvider;
-import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import com.jade.internalauth.InternalAuthorization;
+import com.jade.internalauth.InternalServiceAuthenticationFilter;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 /**
@@ -32,13 +35,12 @@ public class SecurityConfig {
 
     // JWTFilter checks JWT token from incoming request
     private final JwtFilter jwtFilter;
-    // UserDetailService loads user from database
-    private final UserDetailsService userDetailsService;
+    private final InternalServiceAuthenticationFilter internalAuthFilter;
 
     // constructor
-    public SecurityConfig(JwtFilter jwtFilter, UserDetailsService userDetailsService) {
+    public SecurityConfig(JwtFilter jwtFilter, InternalServiceAuthenticationFilter internalAuthFilter) {
         this.jwtFilter = jwtFilter;
-        this.userDetailsService = userDetailsService;
+        this.internalAuthFilter = internalAuthFilter;
     }
 
     /**
@@ -62,18 +64,9 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
-    /**
-     * Creates Bean that knows how to authenticate
-     */
-    @Bean
-    public AuthenticationProvider authenticationProvider() {
-        // creates a provider that loads user info from UserDetails service
-        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(userDetailsService);
-        // compare raw and password hash
-        provider.setPasswordEncoder(passwordEncoder());
-        // give this provider to Spring
-        return provider;
-    }
+    // No explicit AuthenticationProvider bean: Spring builds the DaoAuthenticationProvider itself from the
+    // single UserDetailsService and PasswordEncoder beans (an extra provider bean makes Spring Security
+    // warn that the UserDetailsService is ignored).
 
     /**
      * Spring Security filter chain
@@ -92,14 +85,16 @@ public class SecurityConfig {
                 })
                 // since JWT already carries auth proof so no need to create login session
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                // answer 401 (not 403) when no valid credentials were presented
+                .exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 // define which requests to authorize
                 .authorizeHttpRequests(auth -> auth
+                        // let the container's error dispatch render the original status (401/403/404) instead of re-authenticating it
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers("/health", "/actuator/health", "/actuator/info", "/graphql", "/graphiql")
                         .permitAll()
-                        .requestMatchers("/internal/**").authenticated()
+                        .requestMatchers("/internal/**").access(InternalAuthorization.requireVerifiedService())
                         .anyRequest().authenticated())
-                // register custom Authentication provider
-                .authenticationProvider(authenticationProvider())
                 // make sure JWT Filter runs before built-in UsernamePasswordAuthentication
                 // Fitler
                 // JWT filter: validates token, authenticates user, sets Security Context
@@ -107,6 +102,8 @@ public class SecurityConfig {
                 // already validated so skip this part
                 // we don't want JWT filter happens to late
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
+                // verify the calling service on /internal/** after the end-user JWT is read
+                .addFilterAfter(internalAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 // finish and build Spring Security chain
                 .build();
     }

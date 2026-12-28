@@ -38,6 +38,16 @@ spec:
                 secretKeyRef:
                   name: marketplace-secrets
                   key: MYSQL_PASSWORD
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: marketplace-secrets
+                  key: JWT_SECRET
+            - name: INTERNAL_AUTH_KEY_ORDER_SERVICE
+              valueFrom:
+                secretKeyRef:
+                  name: marketplace-secrets
+                  key: INTERNAL_AUTH_KEY_ORDER_SERVICE
           readinessProbe:
             httpGet:
               path: /actuator/health

@@ -1,14 +1,17 @@
 type Cart {
     id: ID!
-    user: User!
+    # id of the cart owner in auth-service
+    userId: ID!
     items: [CartItem!]!
     updatedAt: String!
 }
 
 type CartItem {
-    id: ID!
+    # null when the cart is served from the Redis cache: the cache snapshot stores only productId and quantity
+    id: ID
     cart: Cart!
-    product: Product!
+    # id of the product in catalog-service
+    productId: ID!
     quantity: Int!
 }
 

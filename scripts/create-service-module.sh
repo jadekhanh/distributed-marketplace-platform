@@ -9,6 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 mkdir -p "$ROOT/$SERVICE/src/main/java/com/jade/$PACKAGE"
 mkdir -p "$ROOT/$SERVICE/src/main/resources/graphql"
+mkdir -p "$ROOT/$SERVICE/src/main/resources/db/migration"   # Flyway migrations (V1__*.sql) are required: ddl-auto is validate
 mkdir -p "$ROOT/$SERVICE/src/test/resources"
 
 cat > "$ROOT/$SERVICE/pom.xml" <<EOF
@@ -48,6 +49,16 @@ cat > "$ROOT/$SERVICE/pom.xml" <<EOF
             <scope>runtime</scope>
         </dependency>
         <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
             <scope>test</scope>
@@ -82,13 +93,13 @@ spring:
   datasource:
     url: jdbc:mysql://\${MYSQL_HOST:localhost}:\${MYSQL_PORT:3306}/\${MYSQL_DATABASE:jade_and_plushies_gang_marketplace}
     username: \${MYSQL_USER:root}
-    password: \${MYSQL_PASSWORD:root}
+    password: \${MYSQL_PASSWORD}
   jpa:
     hibernate:
       ddl-auto: validate
     open-in-view: false
   flyway:
-    enabled: false
+    enabled: true
 server:
   port: \${SERVER_PORT:$PORT}
 management:
@@ -98,7 +109,7 @@ management:
         include: health,info
 EOF
 
-cat > "$ROOT/$SERVICE/src/main/resources/application-test.yml" <<EOF
+cat > "$ROOT/$SERVICE/src/test/resources/application-test.yml" <<EOF
 spring:
   datasource:
     url: jdbc:h2:mem:marketplace_test;DB_CLOSE_DELAY=-1;MODE=MySQL

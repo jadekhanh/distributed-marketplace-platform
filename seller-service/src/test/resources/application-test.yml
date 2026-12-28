@@ -1,0 +1,24 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:marketplace_test;DB_CLOSE_DELAY=-1;MODE=MySQL
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: update
+  flyway:
+    enabled: false
+
+# Synthetic, test-only signing key (not a real credential)
+jwt:
+  secret: test-only-synthetic-jwt-signing-key-not-for-deployment
+  expiration-ms: 3600000
+
+# Synthetic, test-only service-to-service keys (not real credentials)
+internal-auth:
+  signing-key: test-only-synthetic-internal-key-seller-service-0123456789abcdef
+  callers:
+    order-service: test-only-synthetic-internal-key-order-service-0123456789abcdef
+    catalog-service: test-only-synthetic-internal-key-catalog-service-0123456789abcdef
+    review-service: test-only-synthetic-internal-key-review-service-0123456789abcdef

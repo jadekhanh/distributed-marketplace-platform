@@ -1,5 +1,7 @@
 package com.jade.sellerservice.internal;
 
+import com.jade.internalauth.InternalAuthorization;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,6 +31,7 @@ public class InternalSellerController {
      * Returns the seller profile for the user identified by the forwarded JWT
      */
     @GetMapping("/me")
+    @PreAuthorize("hasAnyAuthority('SERVICE_order-service','SERVICE_catalog-service')" + " and " + InternalAuthorization.END_USER)
     public SellerProfileResponse getMySellerProfile() {
         // toReponse() = helper method that converts a SellerProfile entity to JSON
         return toResponse(sellerService.getSellerProfile());
@@ -38,6 +41,7 @@ public class InternalSellerController {
      * Returns a seller profile by profile id for cross-service lookups
      */
     @GetMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('SERVICE_catalog-service','SERVICE_review-service')")
     public SellerProfileResponse getSellerProfile(@PathVariable Long id) {
         // toReponse() = helper method that converts a SellerProfile entity to JSON
         return toResponse(sellerService.findById(id));

@@ -44,7 +44,9 @@ spec:
           readinessProbe:
             exec:
               command:
-                ["mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
+                - sh
+                - -c
+                - MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqladmin ping -h 127.0.0.1 -uroot
             initialDelaySeconds: 20
             periodSeconds: 5
       volumes:

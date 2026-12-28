@@ -5,7 +5,11 @@ import graphql.GraphqlErrorBuilder;
 import graphql.schema.DataFetchingEnvironment;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.graphql.execution.DataFetcherExceptionResolverAdapter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.lang.NonNull;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.stereotype.Component;
 import org.springframework.validation.BindException;
 
@@ -16,6 +20,8 @@ import java.util.stream.Collectors;
  */
 @Component
 public class GlobalExceptionHandler extends DataFetcherExceptionResolverAdapter {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     /**
      * Get readable message from different exception types
@@ -37,6 +43,14 @@ public class GlobalExceptionHandler extends DataFetcherExceptionResolverAdapter 
 
         // exception where fields have certain constraints but do not meet them
         // example: password does not have at least 8 characters
+        if (exception instanceof AccessDeniedException) {
+            return "Access Denied";
+        }
+
+        if (exception instanceof AuthenticationException) {
+            return exception.getMessage();
+        }
+
         if (exception instanceof ConstraintViolationException validationException) {
             return validationException.getConstraintViolations()
                 // turns a collection of errors into pipeline to process each item
@@ -76,14 +90,18 @@ public class GlobalExceptionHandler extends DataFetcherExceptionResolverAdapter 
      */
     @Override
     protected GraphQLError resolveToSingleError(@NonNull Throwable exception, @NonNull DataFetchingEnvironment environment) {
-        // print stack trace
-        exception.printStackTrace();
+        // choose a safe client-facing message
+        String readable = getReadableMessage(exception);
+        if ("An unexpected error occured".equals(readable)) {
+            // unexpected failure: keep the detail in the server log only, never in the response
+            log.error("Unhandled exception while resolving {}", environment.getExecutionStepInfo().getPath(), exception);
+        }
 
         // return GraphQL-friendly error response
         // GraphqlErrorBuilder = a built-in helper to build error response
         return GraphqlErrorBuilder.newError(environment)
             // set the message of the response
-            .message(exception.getMessage())
+            .message(readable)
             // build the response
             .build();
     }

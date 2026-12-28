@@ -1,10 +1,12 @@
 type Review {
   id: ID!
-  product: Product!
+  # id of the reviewed product in catalog-service
+  productId: ID!
   rating: Int!
-  comment: String!
+  comment: String
   createdAt: String!
-  user: User!
+  # id of the reviewing user in auth-service
+  userId: ID!
 }
 
 input CreateReviewRequest {
@@ -14,7 +16,7 @@ input CreateReviewRequest {
 }
 
 input UpdateReviewRequest {
-  reviewId: ID
+  reviewId: ID!
   rating: Int
   comment: String
 }

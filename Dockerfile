@@ -6,6 +6,7 @@ WORKDIR /app
 
 COPY pom.xml .
 COPY shared-kafka-events ./shared-kafka-events
+COPY shared-internal-auth ./shared-internal-auth
 COPY order-service ./order-service
 COPY inventory-service ./inventory-service
 COPY payment-service ./payment-service

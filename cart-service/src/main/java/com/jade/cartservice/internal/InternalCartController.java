@@ -1,5 +1,7 @@
 package com.jade.cartservice.internal;
 
+import com.jade.internalauth.InternalAuthorization;
+import org.springframework.security.access.prepost.PreAuthorize;
 import java.math.BigDecimal;
 import java.util.List;
 
@@ -37,6 +39,7 @@ public class InternalCartController {
      * Returns the current user's cart with product details and total for checkout
      */
     @GetMapping("/me")
+    @PreAuthorize("hasAuthority('SERVICE_order-service')" + " and " + InternalAuthorization.END_USER)
     public CartResponse getMyCart() {
         Cart cart = cartService.getCart();
         List<CartItemResponse> items = cart.getItems().stream()
@@ -50,6 +53,7 @@ public class InternalCartController {
      * Removes all items from the current user's cart after a successful order
      */
     @DeleteMapping("/me")
+    @PreAuthorize("hasAuthority('SERVICE_order-service')" + " and " + InternalAuthorization.END_USER)
     public ResponseEntity<Void> clearMyCart() {
         cartService.removeAllFromCart();
 

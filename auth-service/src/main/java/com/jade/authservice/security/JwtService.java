@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.stereotype.Service;
 
+import jakarta.annotation.PostConstruct;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
@@ -32,6 +33,22 @@ public class JwtService {
     // get JWT secret key string from .env
     @Value("${jwt.secret}")
     private String jwtSecret;
+
+    /**
+     * Fails startup when the JWT signing secret is missing, blank, or too short
+     * for HS256 (minimum 32 bytes)
+     */
+    @PostConstruct
+    void validateJwtSecret() {
+        if (jwtSecret == null || jwtSecret.isBlank()) {
+            throw new IllegalStateException(
+                    "jwt.secret (JWT_SECRET) must be set to a non-blank value; refusing to start");
+        }
+        if (jwtSecret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException(
+                    "jwt.secret (JWT_SECRET) must be at least 32 bytes long for HS256; refusing to start");
+        }
+    }
 
     // get JWT token expiration time from .env
     @Value("${jwt.expiration-ms}")

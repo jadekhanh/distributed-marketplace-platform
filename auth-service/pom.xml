@@ -10,10 +10,20 @@
     </parent>
     <artifactId>auth-service</artifactId>
     <name>auth-service</name>
+
+    <properties>
+        <!-- Spring Boot 3.5.0 manages 1.21.0. Verified (Task 04A): against Docker Engine 29.5.2 on this host 1.21.0 gets HTTP 400 from the daemon and finds no Docker environment; 1.21.4 (docker-java 3.4.2) works. Remove once Boot manages >= 1.21.4. -->
+        <testcontainers.version>1.21.4</testcontainers.version>
+    </properties>
     <dependencies>
         <dependency>
             <groupId>com.jade</groupId>
             <artifactId>shared-kafka-events</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.jade</groupId>
+            <artifactId>shared-internal-auth</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>
@@ -45,6 +55,17 @@
             <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
         </dependency>
+        <!-- Runs the db/migration scripts at startup (spring.flyway.enabled); no production code uses Flyway APIs -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
         <dependency>
             <groupId>io.jsonwebtoken</groupId>
             <artifactId>jjwt-api</artifactId>
@@ -72,6 +93,26 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>org.springframework.graphql</groupId>
+            <artifactId>spring-graphql-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Test-only: real MySQL 8.4 migration tests (see src/test/java/.../migration) -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Test-only: owned Kafka sidecar for the executable-JAR validation of the other services -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>kafka</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+
     </dependencies>
     <build>
         <plugins>
@@ -81,6 +122,30 @@
                 <configuration>
                     <classifier>exec</classifier>
                 </configuration>
+            </plugin>
+            <!--
+                Integration tests: *IT classes (real MySQL via Testcontainers; Docker required).
+                Run by `mvn verify`, never by `mvn test`. Version is managed by Spring Boot.
+                Surefire keeps running *Test classes only, so no class executes twice.
+                failIfNoTests makes verify fail if no *IT class is discovered in this module.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <includes>
+                        <include>**/*IT.java</include>
+                    </includes>
+                    <failIfNoTests>true</failIfNoTests>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

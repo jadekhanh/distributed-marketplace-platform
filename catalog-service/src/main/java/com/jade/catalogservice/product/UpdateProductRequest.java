@@ -3,7 +3,6 @@ package com.jade.catalogservice.product;
 import java.math.BigDecimal;
 import java.util.List;
 
-import com.jade.catalogservice.category.Category;
 
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
@@ -24,7 +23,8 @@ public record UpdateProductRequest (
     @Min(value = 0, message = "Product quantity cannot be negative")
     Integer quantity,
 
-    Category category,
+    // id of the new category (matches the GraphQL input field categoryId); null keeps the current one
+    Long categoryId,
 
     List<String> urls
 

@@ -2,7 +2,6 @@ package com.jade.authservice.user;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 /**
@@ -32,8 +31,8 @@ public record RegisterRequest(
         @NotBlank(message = "Last name is required")
         String lastName,
 
-        // Role role must be @NotBlank
-        @NotNull(message = "Role is required")
+        // Role is optional: omitted or explicit null defaults to BUYER in UserService.register.
+        // ADMIN is rejected there, and an unknown role value is rejected by the GraphQL enum.
         Role role
 
 ) {

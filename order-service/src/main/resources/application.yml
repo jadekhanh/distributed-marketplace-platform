@@ -2,26 +2,19 @@ spring:
   application:
     name: order-service
 
-  profiles:
-    active: dev
-
   graphql:
     graphiql:
-      enabled: true
+      enabled: ${GRAPHIQL_ENABLED:false}
 
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:marketplace_order}
     username: ${MYSQL_USER:root}
-    password: ${MYSQL_PASSWORD:root}
+    password: ${MYSQL_PASSWORD}
 
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
     open-in-view: false
-    properties:
-      hibernate:
-        format_sql: true
 
   flyway:
     enabled: true
@@ -46,7 +39,7 @@ management:
         include: health,info
   endpoint:
     health:
-      show-details: always
+      show-details: never
 
 info:
   app:
@@ -72,5 +65,13 @@ services:
     url: ${AUTH_SERVICE_URL:http://localhost:8083}
 
 jwt:
-  secret: ${JWT_SECRET:jade-is-super-secret-and-plushies-are-super-noisy}
+  secret: ${JWT_SECRET}
   expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+
+# Service-to-service authentication for /internal/** (see README "Internal service authentication")
+internal-auth:
+  service-name: order-service
+  signing-key: ${INTERNAL_AUTH_SIGNING_KEY:}
+  require-signing-key: true
+  callers:
+    seller-service: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:}

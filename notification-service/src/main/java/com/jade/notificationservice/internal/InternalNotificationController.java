@@ -1,5 +1,6 @@
 package com.jade.notificationservice.internal;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -29,6 +30,7 @@ public class InternalNotificationController {
      * Creates a notification for a user after an order is placed or updated
      */
     @PostMapping
+    @PreAuthorize("hasAuthority('SERVICE_order-service')")
     @ResponseStatus(HttpStatus.CREATED)
     public void createNotification(@RequestBody CreateNotificationRequest request) {
         notificationService.createNotificationForUser(

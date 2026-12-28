@@ -3,6 +3,7 @@ package com.jade.catalogservice.product;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -18,11 +19,20 @@ import org.springframework.data.repository.query.Param;
 public interface ProductRepository extends JpaRepository<Product, Long> {
 
     /**
+     * open-in-view is false: GraphQL resolves Product.category and Product.images after the service call has
+     * returned, so every list query used by a GraphQL resolver loads them up front (@EntityGraph).
+     */
+    @Override
+    @EntityGraph(attributePaths = { "category", "images" })
+    List<Product> findAll();
+
+    /**
      * Finds all products in a category
      * 
      * Even though there's no implementation to this function, JPA knows that we're
      * looking for products by category id by reading method name
      */
+    @EntityGraph(attributePaths = { "category", "images" })
     List<Product> findByCategoryId(Long id);
 
     /**
@@ -31,6 +41,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
      * Even though there's no implementation to this function, JPA knows that we're
      * looking for products by seller id by reading method name
      */
+    @EntityGraph(attributePaths = { "category", "images" })
     List<Product> findBySellerId(Long sellerId);
 
     /**
@@ -39,6 +50,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
      * Even though there's no implementation to this function, JPA knows that we're
      * searching product names by reading method name
      */
+    @EntityGraph(attributePaths = { "category", "images" })
     List<Product> findByNameContainingIgnoreCase(String keyword);
 
     /**

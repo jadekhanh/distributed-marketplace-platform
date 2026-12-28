@@ -35,7 +35,7 @@ Developed by Phuong Khanh Tran (Jade Tran)
 - `PRODUCT_UPDATED` Kafka event invalidates catalog and cart Redis caches across instances
 - Admin: list all orders, disable seller (`deactivateSeller`), view failed payments (`failedPayments`)
 - Deactivated sellers: products hidden from catalog/search, mutations blocked, SELLER role removed
-- Platform admin seeded via Flyway (`admin@marketplace.local` / `Admin123!`)
+- Default administrator credential is disabled by Flyway (`V3`); administrators are provisioned manually (see [Administrator account](#administrator-account))
 - Kafka consumer idempotency via `processed_kafka_events` table per service
 - Dead-letter queue (`marketplace-dlq`) on all Kafka consumers with 2 retries
 - JWT required on all `/internal/**` routes (inventory-service and payment-service included)
@@ -168,24 +168,24 @@ Shared topic names (`KafkaTopics`) and event records used by all Kafka producers
 
 Controllers map HTTP requests to Java methods and return JSON. **`/internal`** routes are for **other microservices only** (not browser clients). Each service exposes what others need:
 
-| Service      | Controller                     | Endpoints (examples)                                                 |
-| ------------ | ------------------------------ | -------------------------------------------------------------------- |
-| auth         | InternalUserController         | add/remove SELLER role; get user by id; admin remove SELLER for user |
-| catalog      | InternalProductController      | get product, list by seller                                          |
-| catalog      | ImageUploadController          | POST product image (public REST)                                     |
-| cart         | InternalCartController         | get/clear buyer cart                                                 |
-| seller       | InternalSellerController       | get seller profile                                                   |
-| order        | InternalOrderController        | orders by seller                                                     |
-| inventory    | InternalInventoryController    | validate, create, update stock                                       |
-| payment      | InternalPaymentController      | get payment by id or order; list failed (admin)                      |
-| notification | InternalNotificationController | create notification                                                  |
-| order        | HealthController               | GET `/health`                                                        |
+| Service      | Controller                     | Endpoints (examples)                                                 | Allowed callers (service identity) |
+| ------------ | ------------------------------ | -------------------------------------------------------------------- | ---------------------------------- |
+| auth         | InternalUserController         | get user by id; add/remove SELLER role (own); admin remove SELLER    | order (get user); seller (role changes; the last also needs an ADMIN user) |
+| catalog      | InternalProductController      | get product, list by seller                                          | cart, review (get); seller (list)  |
+| catalog      | ImageUploadController          | POST product image (public REST, SELLER role + product ownership)    | end users (not internal)           |
+| cart         | InternalCartController         | get/clear the calling buyer's cart                                   | order (with the buyer's JWT)       |
+| seller       | InternalSellerController       | get seller profile (`/me` and by id)                                 | order, catalog (`/me`, with the seller's JWT); catalog, review (by id) |
+| order        | InternalOrderController        | orders by seller                                                     | seller                             |
+| inventory    | InternalInventoryController    | validate stock; create / update stock                                | order, cart (validate); catalog (create, update) |
+| payment      | InternalPaymentController      | get payment by id or order; list failed (also needs an ADMIN user)   | order                              |
+| notification | InternalNotificationController | create notification                                                  | order                              |
+| order        | HealthController               | GET `/health`                                                        | public                             |
 
 GraphQL uses `@Controller` resolvers too (e.g. `OrderGraphQLController` fills nested `buyer` and `product` fields when the client asks for them).
 
 ### HTTP clients (`*ServiceClient`)
 
-WebClient wrappers that call another service's `/internal/*` API and forward the buyer's JWT (`AuthHeaderProvider`).
+WebClient wrappers that call another service's `/internal/*` API. Each call carries the end user's JWT (`Authorization`, via `AuthHeaderProvider`, where the operation is on behalf of a user) **and** a short-lived signed service token (`X-Service-Authorization`) that identifies the calling service (see [Internal service authentication](#authorization-model-and-internal-service-authentication)).
 
 | Client                    | Lives in                                       | Calls                |
 | ------------------------- | ---------------------------------------------- | -------------------- |
@@ -477,32 +477,33 @@ Order line items store product name and seller id as snapshots — no FK to cata
 
 ### Create `.env` at project root
 
+Copy the template and fill in the values. `.env.example` is tracked and contains
+variable names only (sensitive values are empty). `.env` is git-ignored and holds
+your real local values; never commit it.
+
+```bash
+cp .env.example .env
 ```
-APP_NAME=jade-and-plushies-gang-marketplace
-SERVER_PORT=8080
 
-MYSQL_ROOT_PASSWORD=root
-MYSQL_DATABASE=marketplace_order
-MYSQL_USER=root
-MYSQL_PASSWORD=root
-MYSQL_HOST=localhost
-MYSQL_PORT=3306
+| Variable              | Required | Notes                                                                                   |
+| --------------------- | -------- | --------------------------------------------------------------------------------------- |
+| `MYSQL_ROOT_PASSWORD` | Yes      | Non-empty. Docker Compose refuses to start if it is missing or empty.                   |
+| `JWT_SECRET`          | Yes      | Non-empty, at least 32 characters, shared by all nine services (e.g. `openssl rand -base64 48`). Compose and each service refuse to start without it. |
+| `INTERNAL_AUTH_KEY_ORDER_SERVICE`, `INTERNAL_AUTH_KEY_CART_SERVICE`, `INTERNAL_AUTH_KEY_CATALOG_SERVICE`, `INTERNAL_AUTH_KEY_SELLER_SERVICE`, `INTERNAL_AUTH_KEY_REVIEW_SERVICE` | Yes | One independent random key per **calling** service, each at least 32 characters, different from `JWT_SECRET` and from each other (e.g. `openssl rand -base64 48`). Compose refuses to start without them; each service maps its own key to `INTERNAL_AUTH_SIGNING_KEY` and receivers read the keys of the callers they accept. |
+| `GRAPHIQL_ENABLED`    | No       | `false` by default. Set `true` only on a development machine to serve `/graphiql`.       |
+| `MYSQL_PORT`          | Yes      | Host port for MySQL (e.g. `3306`).                                                      |
+| `REDIS_PORT`          | Yes      | Host port for Redis (e.g. `6379`).                                                      |
+| `AWS_REGION`          | Yes      | e.g. `us-east-2`.                                                                       |
+| `AWS_S3_BUCKET`       | Image upload | Bucket name only. AWS credentials are not read from `.env`.                         |
 
-REDIS_HOST=localhost
-REDIS_PORT=6380
-
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092
-
-JWT_SECRET=your_local_secret
-JWT_EXPIRATION_MS=86400000
-
-AWS_ACCESS_KEY_ID=your_key
-AWS_SECRET_ACCESS_KEY=your_secret
-AWS_REGION=us-east-2
-AWS_S3_BUCKET=your_bucket_name
-```
+There are no default values for `JWT_SECRET` or the database password in the
+application configuration. When running a service outside Docker Compose, export
+`JWT_SECRET` and `MYSQL_PASSWORD` (the MySQL password; Compose maps it from
+`MYSQL_ROOT_PASSWORD`) in your shell.
 
 ### Configure AWS (for image upload)
+
+catalog-service uses the AWS SDK default credential provider chain (for example an `aws configure` profile locally, or an IAM role when deployed). Do not put AWS access keys in `.env` or in tracked files.
 
 ```
 aws configure
@@ -540,6 +541,8 @@ mvn spring-boot:run -pl review-service
 
 ### GraphiQL endpoints
 
+GraphiQL is **disabled by default** (`GRAPHIQL_ENABLED=false`; order-service also enables it under the `dev` profile). Set `GRAPHIQL_ENABLED=true` for local development only; the URLs below return 404 otherwise.
+
 | Service                           | URL                            | Use for                         |
 | --------------------------------- | ------------------------------ | ------------------------------- |
 | **order-service (main checkout)** | http://localhost:8080/graphiql | Orders, shipping, payment reads |
@@ -557,28 +560,97 @@ Health check: `http://localhost:8080/health`
 
 Each service runs its own Flyway migrations on startup against its database.
 
-### Default admin account
+### Registration and GraphQL contracts
 
-Flyway seed (`auth-service` `V2__seed_admin_user.sql`) creates:
+**Registration** (`register` mutation, auth-service): `role` is optional.
 
-| Email                     | Password    | Roles        |
-| ------------------------- | ----------- | ------------ |
-| `admin@marketplace.local` | `Admin123!` | ADMIN, BUYER |
+| Input | Result |
+|---|---|
+| `role` omitted, or explicitly `null` | account is created as `BUYER` |
+| `role: BUYER` | accepted |
+| `role: SELLER` | accepted (existing behavior, unchanged for now) |
+| `role: ADMIN` | rejected, nothing is saved |
+| any other value (for example `SUPERUSER`) | rejected by the GraphQL `Role` enum before the service runs |
 
-Use this account to call admin GraphQL operations (`failedPayments`, `deactivateSeller`, `moderateDeleteReview`, admin `findAllOrders`). Change the password after first login in production.
+Example: `mutation { register(request: {email: "a@example.test", password: "...", firstName: "A", lastName: "B"}) { token userId email roles } }`
+
+**Cross-service references are IDs.** Each service's GraphQL schema is self-contained; related objects owned by another service are exposed as IDs, not nested objects:
+
+| Service | Type.field (before → after) |
+|---|---|
+| seller-service | `SellerProfile.user: User!` → `userId: ID!`; `SellerDashboard.orders/products` now use local `SellerOrder`, `SellerOrderItem`, `SellerProduct` types |
+| review-service | `Review.product: Product!` → `productId: ID!`; `Review.user: User!` → `userId: ID!`; `Review.comment` is now nullable; `UpdateReviewRequest.reviewId` is now required (`ID!`) |
+| cart-service | `Cart.user: User!` → `userId: ID!`; `CartItem.product: Product!` → `productId: ID!`; `CartItem.id` is nullable (absent when the cart is served from the Redis cache) |
+| catalog-service | `Product.sellerProfile: SellerProfile!` → `sellerId: ID!` (the seller profile id) |
+
+The old fields could not be resolved (the types were not defined in those services), so those services did not start before this change.
+
+**Profiles.** No Spring profile is active by default. order-service's SQL logging and development settings are in `application-dev.yml`; enable them explicitly with `SPRING_PROFILES_ACTIVE=dev`.
+
+### Administrator account
+
+There is no default administrator login. `auth-service` Flyway `V2__seed_admin_user.sql` still creates an `admin@marketplace.local` row with ADMIN and BUYER roles (existing migrations are immutable), but `V3__disable_seeded_admin_default_credential.sql` replaces its previously published password with a marker that can never authenticate, provided the password was never changed. An administrator whose password was changed is left untouched. Anyone who ran the old seed should treat that password as public.
+
+Administrator provisioning is currently a manual, out-of-band database operation: set a BCrypt hash that you generate yourself on the `admin@marketplace.local` row, or add the `ADMIN` role to an existing user in `user_roles`. Self-registration with the `ADMIN` role is rejected. A supported provisioning flow is not implemented yet.
+
+Status: the V1–V3 migrations are applied to a real MySQL 8.4 container by the auth-service integration tests (test environment only). They have not been run by a started service against a deployed database.
+
+### Authorization model and internal service authentication
+
+**End users.** Callers authenticate with the JWT issued by auth-service (`Authorization: Bearer ...`, HS256, `JWT_SECRET`). Roles are `BUYER`, `SELLER`, `ADMIN`. Each service verifies the JWT itself. A missing, malformed, expired or wrongly signed token is treated as anonymous: REST answers `401`, GraphQL answers HTTP 200 with `errors: [{message: "Access Denied"}]` and `data: null`. A valid token without the required role gets `403` (REST) or the same GraphQL `Access Denied` error. `register` cannot create `ADMIN` accounts (an omitted role is `BUYER`; `SELLER` may still be chosen at registration, see limitations).
+
+**Ownership rules (enforced in the service layer).** Orders and their payments are readable by their buyer or an admin; only the buyer cancels; a seller ships/delivers only orders containing that seller's products; saved shipping addresses, notifications and reviews are changed only by their owner; carts are always the caller's own; a seller updates, deletes or uploads images for only their own products (`updateProduct` now also applies `categoryId`, after the ownership check and before any side effect); admin-only operations are payment failure listing, review moderation, seller deactivation and category update/delete.
+
+**Internal service authentication.** `/internal/**` endpoints are service-to-service APIs. A user's JWT alone is never enough:
+
+1. The calling service signs a short-lived (60 s) JWT with its own key (`INTERNAL_AUTH_SIGNING_KEY`; issuer = caller, audience = target service, unique `jti`) and sends it as `X-Service-Authorization`. The end user's `Authorization` header is forwarded unchanged, so user-level checks (`/me` endpoints, ADMIN checks) still see the real user. Library: jjwt (already used for user tokens); no custom cryptography.
+2. The receiving service's `InternalServiceAuthenticationFilter` (module `shared-internal-auth`) picks the caller's verification key from its own configuration (`internal-auth.callers.<service>`), verifies signature, expiry, audience and that issuer = key owner, and only then adds the authority `SERVICE_<caller>`. A plain service-name header is never trusted; an invalid service token is rejected with `401`.
+3. Every `/internal/**` request must carry some verified service authority (URL-level default), and each endpoint then lists the exact callers allowed (`@PreAuthorize`, table above). Endpoints that act for a user also require an end-user role, so a service token alone cannot read a user's cart or seller profile.
+4. Configuration fails closed: a service that calls others refuses to start without `INTERNAL_AUTH_SIGNING_KEY`; a declared caller with a blank or short (<32 bytes) key, a key equal to `JWT_SECRET`, or a missing service name also stops startup. A receiver with no configured callers rejects every internal call. There are no default keys.
+
+Variable names (values are never committed; see `.env.example` and `k8s/secret.example.yaml`): `INTERNAL_AUTH_KEY_ORDER_SERVICE`, `INTERNAL_AUTH_KEY_CART_SERVICE`, `INTERNAL_AUTH_KEY_CATALOG_SERVICE`, `INTERNAL_AUTH_KEY_SELLER_SERVICE`, `INTERNAL_AUTH_KEY_REVIEW_SERVICE` (Compose / Kubernetes secret), `INTERNAL_AUTH_SIGNING_KEY` (set per service to its own key). Outside Compose, export the matching variables for each service you start. Existing deployments must add these before upgrading: services without them no longer start.
+
+Other hardening: `/actuator/health` and `/actuator/info` remain public (no details), `/graphiql` is off by default, GraphQL error messages no longer expose raw exception text or stack traces, the default generated Spring Security user/password is no longer created or logged, and container error dispatches keep the original `401/403/404` status.
+
+Verified protections (automated, synthetic identities; see the test classes `InternalEndpointSecurityTest`, `*GraphQlHttpSecurityTest`, `*OwnershipTest`, `ServiceToServiceHttpIntegrationTest`, `AuthExecutableJarSmoke`):
+
+- every internal endpoint through the real Spring Security filter chain: anonymous `401`, user token alone (BUYER/SELLER/ADMIN) `403`, entitled caller admitted, valid-but-not-entitled caller `403`, wrong key / wrong audience / unknown caller / user token used as service token `401`, no data and no collaborator call on denial;
+- real HTTP between order-service's clients and in-process inventory-service and payment-service, and against the packaged auth-service JAR;
+- GraphQL over HTTP (status, `data`, `errors`) for product, order, payment, review, seller and registration operations.
+
+Remaining limitations:
+
+- Each calling service has one key shared with every receiver that accepts it. A compromised receiver can therefore present a caller's token to other receivers that accept that caller (tokens are audience-bound and expire in 60 s, so they cannot be replayed to a different service, but a stolen key can be used until it is rotated). Asymmetric keys, mTLS or a service mesh would remove this; not implemented.
+- No replay cache for service tokens within their 60 s lifetime; keys are rotated by redeploying with new values (no online rotation).
+- End-user JWTs remain HS256 with one secret shared by all nine services, 24 h lifetime, no revocation; a service that holds `JWT_SECRET` can mint user tokens. Per-service role claims are trusted until expiry (auth-service reloads roles from its database).
+- Business-policy questions that were **not** changed: self-registration as `SELLER` is allowed; any authenticated user may create a seller profile; `createCategory` is allowed for sellers; sellers can place orders; any user can review any product without a purchase check; seller listings and seller profiles (including the owning user id) are public. Decide these before production use.
+- Network isolation is still advisable: do not publish service ports other than the public entry points. The full multi-service checkout over Compose/Kubernetes has not been run with these changes (see Task 12 notes in the project report).
 
 ### Run tests
 
-```bash
-mvn test
-```
+Requires **Java 21** (`java -version`; on macOS, `JAVA_HOME=$(/usr/libexec/java_home -v 21)`). Run Maven sequentially (the default; avoid `-T` with more than one thread on small machines).
 
-`MarketplaceFlowIntegrationTest` starts inventory-service and payment-service in-process (H2 + Embedded Kafka) automatically.
+| Command | What runs | Docker needed |
+|---|---|---|
+| `mvn clean test` | All `*Test` classes (Surefire): 310 tests — authorization regression tests (internal-endpoint filter chain, GraphQL over HTTP, ownership, service-token unit tests, real HTTP between order-service and in-process inventory/payment), H2/MySQL isolation guard unit tests, GraphQL / Embedded Kafka / marketplace-flow integration tests (H2 + Embedded Kafka, in-process), per-service GraphQL contract tests (seller, review, cart, catalog), registration role tests, catalog repository fetch test, configuration tests | No |
+| `mvn clean verify` | Everything above (318 tests in total) **plus** the `*IT` classes (Failsafe): 8 tests in auth-service that apply the real Flyway migrations to a temporary MySQL 8.4 container and validate the JPA mappings with Hibernate `validate`; then packages the executable JARs | **Yes** |
 
-Optional tests (disabled by default — remove `@Disabled` to run):
+`mvn verify` fails (it does not skip) if Docker is unavailable or if no `*IT` class is found in auth-service. The first run pulls `mysql:8.4` and the Testcontainers reaper image.
 
-- `S3IntegrationTest`, `ImageUploadIntegrationTest` — need real AWS credentials
-- `KafkaIntegrationTest` — needs Kafka
+Naming convention: `*Test` = Surefire, no Docker, runs in `mvn test`; `*IT` = Failsafe, may need Docker, runs only in `mvn verify`. Only auth-service has Failsafe configured so far; add the plugin (see `auth-service/pom.xml`) to a module before adding `*IT` classes there.
+
+Isolation guarantees (verified by the tests themselves):
+
+- H2 tests refuse non-in-memory datasources, real service URLs, non-synthetic JWT secrets and non-embedded Kafka.
+- MySQL tests only connect to a container started by the test JVM (loopback, its mapped port, a throw-away `authit_*` database, synthetic random credentials), checked before Flyway or Hibernate run. The container is never reused, has no host mounts and is stopped at JVM exit (the Testcontainers reaper is the backstop).
+- Tests do not read `.env` or use `MYSQL_*` / `SPRING_DATASOURCE_*` environment values.
+
+Current limitations:
+
+- Real-MySQL migration tests exist for auth-service only; the other services' migrations are not yet tested against MySQL.
+- No test starts a built executable JAR, and nothing exercises real Kafka, Redis or S3.
+- Testcontainers is pinned to 1.21.4 in auth-service because the Spring Boot-managed 1.21.0 failed to connect to Docker Engine 29 on the development machine.
+- GitHub Actions still runs only `mvn clean test`.
 
 ### Stop dependencies
 

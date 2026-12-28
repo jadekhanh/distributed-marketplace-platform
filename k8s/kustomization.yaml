@@ -6,6 +6,7 @@ namespace: marketplace
 resources:
   - namespace.yaml
   - configmap.yaml
+  # secret.yaml is git-ignored; create it from secret.example.yaml before applying
   - secret.yaml
   - infra/mysql-init-configmap.yaml
   - infra/mysql.yaml

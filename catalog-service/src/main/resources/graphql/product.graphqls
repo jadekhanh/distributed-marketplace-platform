@@ -1,6 +1,7 @@
 type Product {
     id: ID!
-    sellerProfile: SellerProfile!
+    # id of the owning seller profile in seller-service
+    sellerId: ID!
     category: Category!
     name: String!
     description: String!

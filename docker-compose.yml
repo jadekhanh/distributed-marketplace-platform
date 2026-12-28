@@ -4,7 +4,7 @@ services:
     container_name: marketplace-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
       MYSQL_DATABASE: marketplace_auth
     ports:
       - "${MYSQL_PORT}:3306"
@@ -52,9 +52,11 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_order
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_SELLER_SERVICE: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:?INTERNAL_AUTH_KEY_SELLER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       CART_SERVICE_URL: http://cart-service:8085
       INVENTORY_SERVICE_URL: http://inventory-service:8081
       SELLER_SERVICE_URL: http://seller-service:8086
@@ -80,10 +82,14 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_inventory
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_CART_SERVICE: ${INTERNAL_AUTH_KEY_CART_SERVICE:?INTERNAL_AUTH_KEY_CART_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_CATALOG_SERVICE: ${INTERNAL_AUTH_KEY_CATALOG_SERVICE:?INTERNAL_AUTH_KEY_CATALOG_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
     depends_on:
       - mysql
       - redis
@@ -105,8 +111,10 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_payment
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
     depends_on:
       - mysql
       - kafka
@@ -127,8 +135,10 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_auth
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      JWT_SECRET: ${JWT_SECRET}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_SELLER_SERVICE: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:?INTERNAL_AUTH_KEY_SELLER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
     depends_on:
       - mysql
 
@@ -148,10 +158,14 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_catalog
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_CATALOG_SERVICE:?INTERNAL_AUTH_KEY_CATALOG_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_CART_SERVICE: ${INTERNAL_AUTH_KEY_CART_SERVICE:?INTERNAL_AUTH_KEY_CART_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_REVIEW_SERVICE: ${INTERNAL_AUTH_KEY_REVIEW_SERVICE:?INTERNAL_AUTH_KEY_REVIEW_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_SELLER_SERVICE: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:?INTERNAL_AUTH_KEY_SELLER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       AWS_REGION: ${AWS_REGION}
       AWS_S3_BUCKET: ${AWS_S3_BUCKET}
       SELLER_SERVICE_URL: http://seller-service:8086
@@ -176,10 +190,12 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_cart
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_CART_SERVICE:?INTERNAL_AUTH_KEY_CART_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       CATALOG_SERVICE_URL: http://catalog-service:8084
       INVENTORY_SERVICE_URL: http://inventory-service:8081
     depends_on:
@@ -202,8 +218,12 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_seller
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      JWT_SECRET: ${JWT_SECRET}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:?INTERNAL_AUTH_KEY_SELLER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_CATALOG_SERVICE: ${INTERNAL_AUTH_KEY_CATALOG_SERVICE:?INTERNAL_AUTH_KEY_CATALOG_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
+      INTERNAL_AUTH_KEY_REVIEW_SERVICE: ${INTERNAL_AUTH_KEY_REVIEW_SERVICE:?INTERNAL_AUTH_KEY_REVIEW_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       CATALOG_SERVICE_URL: http://catalog-service:8084
       ORDER_SERVICE_URL: http://order-service:8080
       AUTH_SERVICE_URL: http://auth-service:8083
@@ -226,9 +246,10 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_notification
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
     depends_on:
       - mysql
       - kafka
@@ -249,9 +270,10 @@ services:
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_review
       MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
+      INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_REVIEW_SERVICE:?INTERNAL_AUTH_KEY_REVIEW_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       CATALOG_SERVICE_URL: http://catalog-service:8084
       SELLER_SERVICE_URL: http://seller-service:8086
     depends_on:

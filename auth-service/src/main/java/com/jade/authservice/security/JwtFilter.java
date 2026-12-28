@@ -72,33 +72,39 @@ public class JwtFilter extends OncePerRequestFilter {
         // get token from Auth header: Bearer abc123
         // .substring(7) = extract everything after first 7 characters of Auth which is "Bearer "
         String token = authHeader.substring(7);
-        // get email from token
-        String email = jwtService.extractEmail(token);
+        try {
+            // get email from token
+            String email = jwtService.extractEmail(token);
 
-        /**
-         * SecurityContextHolder = Spring Security's current logged-in user's storage
-         */
-        if (email != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-            // load user from database using email
-            UserDetails userDetails = userDetailsService.loadUserByUsername(email);
-            // using JWT service, check if token is valid: 
-            // signature correct, expiration not expired, and email inside token is the same as email from database
-            if (jwtService.isTokenValid(token, userDetails.getUsername())) {
-                // if token is valid, create an Authentication object which means that this user is authenticated
-                UsernamePasswordAuthenticationToken authentication =
-                        new UsernamePasswordAuthenticationToken(
-                                // logged-in user
-                                userDetails,
-                                // password set to null because user is already authenticated, no need
-                                null,
-                                // user roles: admin or user
-                                userDetails.getAuthorities()
-                        );
-                // attach extra requests info such as IP address, session ID, etc.
-                authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-                // make Spring officially considers this user authenticated
-                SecurityContextHolder.getContext().setAuthentication(authentication);
+            /**
+             * SecurityContextHolder = Spring Security's current logged-in user's storage
+             */
+            if (email != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+                // load user from database using email
+                UserDetails userDetails = userDetailsService.loadUserByUsername(email);
+                // using JWT service, check if token is valid:
+                // signature correct, expiration not expired, and email inside token is the same as email from database
+                if (jwtService.isTokenValid(token, userDetails.getUsername())) {
+                    // if token is valid, create an Authentication object which means that this user is authenticated
+                    UsernamePasswordAuthenticationToken authentication =
+                            new UsernamePasswordAuthenticationToken(
+                                    // logged-in user
+                                    userDetails,
+                                    // password set to null because user is already authenticated, no need
+                                    null,
+                                    // user roles: admin or user
+                                    userDetails.getAuthorities()
+                            );
+                    // attach extra requests info such as IP address, session ID, etc.
+                    authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                    // make Spring officially considers this user authenticated
+                    SecurityContextHolder.getContext().setAuthentication(authentication);
+                }
             }
+        } catch (RuntimeException ex) {
+            // malformed, expired, wrongly signed or unparsable token (or unknown user): treat as
+            // unauthenticated, never log the token; protected endpoints then answer 401
+            SecurityContextHolder.clearContext();
         }
 
         // pass this request to next controller, filter, endpoint
