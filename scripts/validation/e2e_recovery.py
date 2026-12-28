@@ -244,7 +244,8 @@ def main():
         e.harness("config")
         C.project = open(os.path.join(C.vdir, "project")).read().strip()
         assert C.project.startswith("task09-"), "unexpected project name"
-        say("project %s (run id %s)" % (C.project, C.rid))
+        used = e.apply_image_overrides(os.path.join(C.vdir, "synthetic.env"))
+        say("project %s (run id %s); image overrides: %s" % (C.project, C.rid, ", ".join(used) or "none"))
         step("0 setup", setup)
         needs = ["0 setup"]
         step("F1 broker outage during checkout", broker_outage, needs=needs)
@@ -259,6 +260,8 @@ def main():
         C.results.append(("harness", "FAIL", str(ex), True))
         say("FAIL harness: %s" % ex)
     finally:
+        if any(r[3] and r[1] == "FAIL" for r in C.results):
+            e.save_evidence()
         try:
             e.harness("down", timeout=300, check=False)
         finally:

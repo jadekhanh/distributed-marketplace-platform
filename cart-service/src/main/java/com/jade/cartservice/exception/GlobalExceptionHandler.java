@@ -1,5 +1,6 @@
 package com.jade.cartservice.exception;
 
+import com.jade.internalauth.http.RemoteFailure;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
 import graphql.schema.DataFetchingEnvironment;
@@ -90,6 +91,14 @@ public class GlobalExceptionHandler extends DataFetcherExceptionResolverAdapter 
      */
     @Override
     protected GraphQLError resolveToSingleError(@NonNull Throwable exception, @NonNull DataFetchingEnvironment environment) {
+        // a failed call to another service: say whether it is an outage, a refusal or an unknown outcome
+        var remote = RemoteFailure.classify(exception);
+        if (remote.isPresent()) {
+            log.warn("Remote call failed ({}) while resolving {}", remote.get(),
+                    environment.getExecutionStepInfo().getPath(), exception);
+            return GraphqlErrorBuilder.newError(environment).message(remote.get().message()).build();
+        }
+
         // choose a safe client-facing message
         String readable = getReadableMessage(exception);
         if ("An unexpected error occured".equals(readable)) {

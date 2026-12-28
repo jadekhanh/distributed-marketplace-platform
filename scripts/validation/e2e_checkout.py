@@ -20,6 +20,9 @@ Exit code 0 only if every MANDATORY step passed. Steps are reported as PASS, FAI
 import argparse, json, os, re, secrets, signal, subprocess, sys, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import diagnostics
+
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 HARNESS = os.path.join(REPO, "scripts", "validation", "validate-network.sh")
 PORTS = {"order": 8080, "inventory": 8081, "payment": 8082, "auth": 8083, "catalog": 8084,
@@ -36,6 +39,7 @@ class Ctx:
 C = Ctx()
 C.results, C.evidence, C.mem, C.failed_mandatory = [], {}, [], False
 C.running = set()
+C.evidence_saved, C.started = False, time.time()
 
 
 def say(msg):
@@ -52,6 +56,15 @@ def sh(args, env=None, input=None, timeout=120, check=True):
 def harness(*args, timeout=300, check=True):
     env = dict(os.environ, VALIDATION_DIR=C.vdir)
     return sh([HARNESS, *args], env=env, timeout=timeout, check=check)
+
+
+def apply_image_overrides(env_file):
+    """E2E_IMAGE_OVERRIDES=VAL_IMG_CART=repo:tag,... selects the images under test."""
+    extra = [l.strip() for l in os.environ.get("E2E_IMAGE_OVERRIDES", "").split(",") if l.strip()]
+    if extra:
+        with open(env_file, "a") as f:
+            f.write("\n".join(extra) + "\n")
+    return extra
 
 
 def cname(svc):
@@ -98,6 +111,7 @@ def vm_total_mib():
 def ensure(up=(), down=(), label=""):
     for s in down:
         if s in C.running:
+            diagnostics.keep_logs(cname(s), os.path.join(C.vdir, "synthetic.env"), os.path.join(C.vdir, "removed"))
             harness("compose", "rm", "-fsv", s + "-service", check=False)
             C.running.discard(s)
     new = [s for s in up if s not in C.running]
@@ -116,7 +130,7 @@ def ensure(up=(), down=(), label=""):
                 tail = sh(["docker", "logs", "--tail", "15", cname(s)], check=False)
                 say("  last log lines of %s (sanitised):" % s)
                 for l in (tail.stdout + tail.stderr).splitlines()[-8:]:
-                    say("    " + re.sub(r"(?i)(password|secret|token|key)=\S+", r"\1=<redacted>", l)[:200])
+                    say("    " + diagnostics.redact(l)[:200])
                 raise
             C.running.add(s)
         time.sleep(5)
@@ -200,6 +214,8 @@ def step(name, fn, mandatory=True, needs=()):
         detail = fn() or ""
         C.results.append((name, "PASS", detail, mandatory))
         say("  PASS     %-58s %s (%.1fs)" % (name, detail, time.time() - t0))
+        if time.time() - t0 > 30:
+            say("      [slow step] %s" % diagnostics.host_line())
     except StepFail as e:
         C.results.append((name, "FAIL", str(e), mandatory))
         say("  FAIL     %-58s %s" % (name, e))
@@ -240,20 +256,24 @@ def host_and_cluster_state():
             say("      [order] id=%s status=%s created=%s now=%s" % tuple(r))
     except StepFail:
         pass
-    evidence = os.environ.get("E2E_EVIDENCE_DIR")
-    if evidence:  # full logs, secrets redacted, kept after the project is removed
-        os.makedirs(evidence, exist_ok=True)
-        for s in sorted(C.running) + ["kafka", "mysql"]:
-            p = sh(["docker", "logs", "--timestamps", cname(s)], check=False)
-            text = re.sub(r"(?i)(password|secret|token|authorization|signing-key)([=:]\s*)\S+", r"\1\2<redacted>",
-                          p.stdout + p.stderr)
-            with open(os.path.join(evidence, "%s-%s.log" % (C.project, s)), "w") as f:
-                f.write(text)
-        say("      [evidence] service logs saved to %s" % evidence)
+
+
+def save_evidence():
+    """Write the sanitized bundle once per run, while the containers still exist."""
+    if C.evidence_saved or not getattr(C, "project", None):
+        return
+    C.evidence_saved = True
+    try:
+        where = diagnostics.collect(C.project, os.path.join(C.vdir, "synthetic.env"), C.started,
+                                    keep_dir=os.path.join(C.vdir, "removed"))
+        say("      [evidence] diagnostic bundle: %s" % where)
+    except Exception as ex:  # diagnostics must never hide the original failure
+        say("      [diagnostics incomplete: %s]" % type(ex).__name__)
 
 
 def diagnose():
-    """On a failed step show the newest error lines of every running service (redacted, short)."""
+    """On a failed step save the bundle, then show the newest error lines of every running service."""
+    save_evidence()
     try:
         host_and_cluster_state()
     except Exception as ex:  # diagnostics must never hide the original failure
@@ -274,8 +294,7 @@ def diagnose():
         p = sh(["docker", "logs", "--tail", "400", cname(s)], check=False)
         lines = [l for l in (p.stdout + p.stderr).splitlines() if " INFO " not in l and re.search(r"\bERROR\b|Exception|Caused by", l)]
         for l in lines[-5:]:
-            l = re.sub(r"^\S+\s+", "", l)
-            l = re.sub(r"(?i)(password|secret|token|key|authorization)([=:]\s*)\S+", r"\1\2<redacted>", l)
+            l = diagnostics.redact(re.sub(r"^\S+\s+", "", l))
             say("      [%s] %s" % (s, l[:230]))
 
 
@@ -305,10 +324,7 @@ def main():
         C.project = open(os.path.join(C.vdir, "project")).read().strip()
         assert C.project.startswith("task09-"), "unexpected project name"
         envf = os.path.join(C.vdir, "synthetic.env")
-        extra = [l.strip() for l in os.environ.get("E2E_IMAGE_OVERRIDES", "").split(",") if l.strip()]  # e.g. VAL_IMG_CART=task12-cart-service:t12
-        if extra:
-            with open(envf, "a") as f:
-                f.write("\n".join(extra) + "\n")
+        apply_image_overrides(envf)
         say("project %s (mode=%s, run id %s)" % (C.project, args.mode, C.rid))
         run(args, deadline)
     except (StepFail, KeyboardInterrupt) as e:
@@ -316,6 +332,8 @@ def main():
         C.failed_mandatory = True
         say("FAIL setup: %s" % e)
     finally:
+        if any(r[3] and r[1] == "FAIL" for r in C.results):  # also failures outside a step
+            save_evidence()
         if args.keep:
             say("--keep: project %s left running; remove it with VALIDATION_DIR=%s %s down" % (getattr(C, "project", "?"), C.vdir, HARNESS))
         else:

@@ -1,6 +1,11 @@
 spring:
   application:
     name: catalog-service
+  servlet:
+    multipart:
+      # hard limit enforced while the request is read; catalog.image.max-bytes is checked again afterwards
+      max-file-size: ${UPLOAD_MAX_FILE_SIZE:5MB}
+      max-request-size: ${UPLOAD_MAX_REQUEST_SIZE:6MB}
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:marketplace_catalog}
     username: ${MYSQL_USER}

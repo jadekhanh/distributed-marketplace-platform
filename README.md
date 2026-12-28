@@ -746,6 +746,63 @@ Remaining limitations:
 - Business-policy questions that were **not** changed: self-registration as `SELLER` is allowed; any authenticated user may create a seller profile; `createCategory` is allowed for sellers; sellers can place orders; any user can review any product without a purchase check; seller listings and seller profiles (including the owning user id) are public. Decide these before production use.
 - Network isolation is still advisable: do not publish service ports other than the public entry points. The full multi-service checkout over Compose/Kubernetes has not been run with these changes (see Task 12 notes in the project report).
 
+### Service-to-service HTTP timeouts
+
+Every internal client uses the Boot `WebClient.Builder`, which `shared-internal-auth` configures with these bounds:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `REMOTE_HTTP_CONNECT_TIMEOUT` | `2s` | TCP connect (DNS lookup is not included) |
+| `REMOTE_HTTP_RESPONSE_TIMEOUT` | `5s` | longest silence while waiting for or reading a response; not a total deadline |
+| `REMOTE_HTTP_POOL_ACQUIRE_TIMEOUT` | `2s` | wait for a free pooled connection |
+| `REMOTE_HTTP_MAX_CONNECTIONS` | `50` | connections per destination |
+
+The base `docker-compose.yml` does not pass these through; the production overlay does. Catalog's stock-availability lookup keeps its own 3 s limit and falls back to the listed quantity. Timeouts nest: order-service waits 5 s for cart-service, which calls catalog-service once per cart line, so a slow catalog fails the outer call first.
+
+**Nothing is retried**, including Reactor Netty's built-in resend. A failed call is reported to GraphQL clients as one of: unavailable (never connected, 5xx or broken read), timed out, rejected (4xx), or **unknown result** (a write that may have been applied). None of these is turned into a business decline. Internal REST endpoints still answer 500 when their own downstream call fails.
+
+The S3 client is limited to 10 s per attempt and 30 s in total, with the SDK's default retries (each upload has its own key).
+
+### Transaction boundaries around remote calls
+
+| Operation | Remote calls | Database transaction or lock held during them |
+|---|---|---|
+| `placeOrder` | cart, stock check per line | none: reads first, then one short transaction claims the key and writes order and outbox |
+| ship / deliver order | seller | none |
+| add / update cart item | catalog, inventory | none |
+| internal cart read for checkout | catalog per line | none |
+| create / update / deactivate / delete seller profile | auth (write) | **held**, including the changed row |
+| create review | catalog, seller | **connection held** |
+| update / delete product | seller, inventory (write) | **connection held** |
+| product image upload | seller, S3 | **connection held** |
+
+Duplicate `placeOrder` requests with one key wait for each other inside one process; the key's unique row still allows only one order across processes. The stock check is advisory, as before: inventory-service reserves atomically from the event. The held cases are bounded by the timeouts above. Where a write is involved (seller role, product quantity), an unknown result can leave the two services disagreeing; fixing that needs an outbox or reconciliation and is not done.
+
+### Kafka data
+
+Kafka stores records, committed offsets and KRaft metadata in the `kafka_data` volume (`KAFKA_LOG_DIRS`), with a fixed `CLUSTER_ID` (override with `KAFKA_CLUSTER_ID` only before the volume is first used). `scripts/validation/kafka_persistence.py` recreates the broker in an isolated project and checks topic ids, offsets and records. **This is not replication, high availability or a backup:** losing the host volume loses the data, and unconsumed events already marked `PUBLISHED` in an outbox are not resent. `docker compose down -v` deletes the volume.
+
+A broker container created before this change kept its data inside the container. The first `docker compose up` afterwards replaces it and starts from an empty volume, so let consumers catch up first.
+
+### Product image upload rules
+
+`POST /products/{id}/images` (role `SELLER`, own product) accepts only JPEG and PNG. The leading bytes, the declared content type and a full decode must agree, so SVG, GIF, WebP, mislabeled and truncated files are refused. Limits: 5 MB (`UPLOAD_MAX_FILE_SIZE` for the request, `catalog.image.max-bytes` for the check), 12 megapixels, 8000 px per side, two decodes at a time. The object key is `products/{id}/{random UUID}.{jpg|png}`; the client's file name is ignored. Files are stored as sent, so photo metadata such as GPS tags is **not** removed. `createProduct` and `updateProduct` still accept any image URL string.
+
+### Production Compose overlay
+
+`docker-compose.prod.yml` is applied on top of the base file. It removes all published ports and build steps, requires every image as `repository@sha256:...` (`<SERVICE>_SERVICE_IMAGE`, `MYSQL_IMAGE`, `REDIS_IMAGE`, `KAFKA_IMAGE`), requires `AWS_REGION` and `AWS_S3_BUCKET`, bounds logs to 5 x 10 MB per container, turns Redis into a non-persistent LRU cache, limits Kafka retention to 64 MiB per partition and drops Kafka's host listener. All other variables are the ones in the `.env` table above.
+
+```bash
+python3 scripts/validation/check_prod_compose.py   # renders with synthetic values and checks; starts nothing
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file <file> config --quiet
+```
+
+It has **not been started**. It has no entry point until the HTTPS proxy is added, and no AWS credential mechanism yet. Compose itself does not verify that an image reference is a digest; the deployment step must. The overlay needs Docker Compose 2.24 or later for `!reset`.
+
+### Failure diagnostics
+
+When a validation script fails, it writes a bundle before removing its project: container state (exit code, OOM flag, health), stats, Docker events, host load and memory pressure, the last 400 log lines per container, consumer lag, outbox counts and recent orders. It goes to `$E2E_EVIDENCE_DIR`, or `<temp>/e2e-diagnostics`. Only selected `docker inspect` fields are read (never the environment), and text is redacted. Redaction is pattern based: review a bundle before sharing it.
+
 ### Run tests
 
 Requires **Java 21** (`java -version`; on macOS, `JAVA_HOME=$(/usr/libexec/java_home -v 21)`). Run Maven sequentially (the default; avoid `-T` with more than one thread on small machines).
@@ -766,9 +823,50 @@ Isolation guarantees (verified by the tests themselves):
 Current limitations:
 
 - Real-MySQL tests cover the auth, order, inventory, payment and cart migrations; the other services' migrations are exercised only by the Compose runs.
-- Maven tests use embedded Kafka; a real broker is exercised only by the scripts under `scripts/validation/`. Nothing exercises S3.
+- Maven tests use embedded Kafka (3.9.1, the production version). A real broker is used by the packaged-JAR smoke classes and the scripts under `scripts/validation/`. Nothing exercises S3.
 - Testcontainers is pinned to 1.21.4 in auth-service because the Spring Boot-managed 1.21.0 failed to connect to Docker Engine 29 on the development machine.
-- GitHub Actions still runs only `mvn clean test`.
+
+### Continuous integration
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests to `main`, pushes to `main` and `deployment/aws-marketplace`, and on manual dispatch. It publishes and deploys nothing. **It has not yet run on GitHub.**
+
+| Job | Runner | What it does | Docker |
+|---|---|---|---|
+| Static checks | `ubuntu-24.04` | actionlint, shellcheck, Python and YAML syntax, tests of the check scripts, migration version collisions, one Kafka version everywhere, the three Compose models | config rendering only |
+| Secret scan | `ubuntu-24.04` | gitleaks over the whole history | no |
+| Build, test and packaged JARs | `ubuntu-24.04-arm` | `mvn clean verify`, report summary, JAR contents, every JAR started against real MySQL, Redis and Kafka 3.9.1 | yes |
+| Kafka persistence | `ubuntu-24.04-arm` | recreates the production broker and checks data and offsets | yes |
+| **CI passed** | `ubuntu-24.04` | succeeds only if all four succeeded and published their evidence (`require_jobs.py`); this is the check to require | no |
+
+Kinds of test, and what runs them:
+
+| Kind | Examples | Run by |
+|---|---|---|
+| Unit and in-process (no Docker) | `*Test` | Surefire |
+| Container integration | `*IT` (MySQL, Redis) | Failsafe |
+| Executable JAR smoke | `ServiceJarValidation`, `AuthExecutableJarSmoke` | `scripts/ci/jar_smoke.sh`, **not** by `mvn verify` |
+| Broker persistence | `kafka_persistence.py` | its own CI job |
+| Staged checkout and recovery (needs built images, about 15 minutes each) | `e2e_checkout.py`, `e2e_recovery.py`, `dlq_probe.py` | **by hand only; not in CI** |
+
+Local equivalents (Java 21; Docker where marked above):
+
+```bash
+python3 scripts/ci/test_ci_checks.py && python3 scripts/validation/test_diagnostics.py
+python3 scripts/ci/check_repo.py
+scripts/validation/validate-network.sh config && python3 scripts/validation/check_prod_compose.py
+GITLEAKS=/path/to/gitleaks scripts/ci/scan_secrets.sh
+scripts/ci/verify.sh                       # add -o to work offline
+python3 scripts/ci/report_tests.py
+python3 scripts/ci/check_artifacts.py
+scripts/ci/jar_smoke.sh
+python3 scripts/validation/kafka_persistence.py
+```
+
+`report_tests.py` derives the expected suites from the sources, so there is no fixed test count. It fails on a missing or empty report, any failure, error or skip, a test class that no plugin would run, or a module without a JAR.
+
+**Diagnostics.** The job summary lists counts per module and plugin, and failed test names with exception types. The only artifact is that summary, kept 7 days. Surefire XML and service logs are not uploaded because they can contain tokens; reproduce locally with the commands above.
+
+**Security.** The workflow token is `contents: read`, no job has `id-token: write` or any secret, checkouts do not keep credentials, pull requests use `pull_request` (never `pull_request_target`), and no event data is interpolated into shell commands. Actions are pinned to commit SHAs; the actionlint and gitleaks downloads are checksum-verified. The scan uses gitleaks' default rules with no exceptions. Those rules do **not** flag the low-entropy default credentials that older commits contain (for example the former `k8s/secret.yaml`); treat every value from history as public and never reuse one.
 
 ### Networking (Docker Compose)
 
@@ -871,7 +969,7 @@ Environment override for images: `E2E_IMAGE_OVERRIDES=VAL_IMG_CART=my-cart:tag` 
 
 **Runtime dependencies discovered:** `catalog-service` calls `seller-service` on every product read, so seller-service must stay up while buyers browse, add to cart or check out; cart and order read products through catalog-service; order-service needs only cart and inventory synchronously (auth-service only for resolving the `buyer` field); notification-service can start late because its consumers read from the earliest offset.
 
-**Local result (Apple M1, Docker VM 3.83 GiB, host under memory pressure):** 24/24 steps passed in staged mode (about 13 minutes); an earlier run on the same images timed out waiting for `CONFIRMED` (cause not established). Container memory at stage boundaries peaked at about 2.7 GiB. Starting **all nine services at once** has not completed on this machine; use a larger VM or CI runner for `--mode all`. The test checks one successful order.
+**Local result (Apple M1, Docker VM 3.83 GiB, host under memory pressure):** 24/24 steps passed in staged mode (about 13 minutes); an earlier run on the same images timed out waiting for `CONFIRMED` (cause not established). Container memory at stage boundaries peaked at about 2.7 GiB. Starting **all nine services at once** has not completed on this machine; use a larger VM or CI runner for `--mode all`. The test checks one successful order. After the timeout and transaction-boundary changes, two staged runs gave 24/25 (the harness's Kafka console consumer exceeded 90 s) and then 25/25; the cause of the first is not established.
 
 Failure and recovery paths have their own scripts, same isolation:
 

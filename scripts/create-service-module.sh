@@ -83,6 +83,7 @@ cat > "$ROOT/$SERVICE/pom.xml" <<EOF
 </project>
 EOF
 
+# shellcheck disable=SC2034  # kept for reference; write-application.sh creates the class
 APP_CLASS="$(echo "$PACKAGE" | sed -r 's/(^|_|-)([a-z])/\U\2/g' | sed 's/_//g')Application"
 # simpler: use fixed naming in caller
 

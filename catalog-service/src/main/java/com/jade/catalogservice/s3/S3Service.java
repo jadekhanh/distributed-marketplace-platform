@@ -1,5 +1,7 @@
 package com.jade.catalogservice.s3;
 
+import java.util.UUID;
+
 import org.springframework.stereotype.Service;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -67,21 +69,10 @@ public class S3Service {
     }
 
     /**
-     * Builds a unique product image key/file name
-     * Example: original file name = "Milu Day 1.png"
+     * Builds the object key from server-chosen parts only: nothing from the client's file name is used.
+     * Example: products/1/0f8e...c2.png
      */
-    public String buildProductImageKey(Long productId, String originalFileName) {
-        String safeFileName;
-        // if file name is null, use "image"
-        if (originalFileName == null) {
-            safeFileName = "image";
-        }
-        // if file name exists, replace all whitespace with -
-        else {
-            safeFileName = originalFileName.replaceAll("\\s+", "-");
-        }
-
-        // return image key using product ID, current timestamp + generated safe file name
-        return "products/" + productId + "/" + System.currentTimeMillis() + "-" + safeFileName;
+    public String buildProductImageKey(Long productId, ProductImageType type) {
+        return "products/" + productId + "/" + UUID.randomUUID() + "." + type.extension();
     }
 }

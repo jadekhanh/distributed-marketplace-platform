@@ -1,66 +1,167 @@
-name: Java CI
+# Verifies the code. Publishes and deploys nothing: no secrets, no cloud credentials, read-only token.
+# Local equivalents of every step are listed in README, "Continuous integration".
+name: CI
 
 on:
-  push:
-    branches:
-      - main
-      - master
-
   pull_request:
-    branches:
-      - main
-      - master
+    branches: [main]
+  push:
+    branches: [main, deployment/aws-marketplace]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # superseded runs are cancelled, except on main: every commit there needs its own result to be publishable
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
-
-    services:
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-
-      kafka:
-        image: apache/kafka:3.7.0
-        ports:
-          - 9092:9092
-        env:
-          KAFKA_NODE_ID: 1
-          KAFKA_PROCESS_ROLES: broker,controller
-          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
-          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-          KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-
-    env:
-      SPRING_PROFILES_ACTIVE: test
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-      KAFKA_BOOTSTRAP_SERVERS: localhost:9092
-
+  static:
+    name: Static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      checks: ${{ steps.production-model.outputs.passed }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Workflow lint (actionlint, checksum verified)
+        run: |
+          dir=$(mktemp -d)
+          curl -sSfL -o "$dir/actionlint.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $dir/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/actionlint.tar.gz" -C "$dir" actionlint
+          "$dir/actionlint"
+      - name: Shell, Python and YAML syntax
+        run: |
+          git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+          git ls-files -z '*.py' | xargs -0 python3 -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]'
+          git ls-files -z '*.yml' '*.yaml' | xargs -0 ruby -ryaml -e 'ARGV.each { |f| YAML.parse_stream(File.read(f), filename: f) }'
+      - name: Tests of the check scripts
+        run: |
+          python3 scripts/ci/test_ci_checks.py
+          python3 scripts/validation/test_diagnostics.py
+      - name: Migration versions and Kafka version
+        run: python3 scripts/ci/check_repo.py
+      - name: Compose, local and validation models
+        run: scripts/validation/validate-network.sh config
+      - name: Compose, production model
+        id: production-model
+        run: |
+          python3 scripts/validation/check_prod_compose.py
+          echo "passed=true" >>"$GITHUB_OUTPUT"
 
-      - name: Set up Java 21
-        uses: actions/setup-java@v4
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      scan: ${{ steps.scan.outputs.passed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks over the whole history
+        id: scan
+        run: |
+          scripts/ci/scan_secrets.sh
+          echo "passed=true" >>"$GITHUB_OUTPUT"
+
+  verify:
+    name: Build, test and packaged JARs (arm64)
+    # the deployment architecture (Graviton)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      CI_OUT: ${{ github.workspace }}/ci-out
+    outputs:
+      tests: ${{ steps.report.outputs.tests }}
+      jars: ${{ steps.jars.outputs.passed }}
+      smoke: ${{ steps.smoke.outputs.passed }}
+      summary: ${{ steps.summary.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 21
+          java-version: "21"
           cache: maven
-
-      - name: Wait for Kafka
+      - name: mvn clean verify
+        run: scripts/ci/verify.sh
+      - name: Test report summary
+        id: report
+        # also after a failed build, so the summary says what failed
+        if: ${{ !cancelled() }}
         run: |
-          for i in {1..30}; do
-            nc -z localhost 9092 && echo "Kafka is ready" && exit 0
-            echo "Waiting for Kafka..."
-            sleep 2
-          done
-          echo "Kafka did not start"
-          exit 1
+          mkdir -p "$CI_OUT"
+          status=0
+          python3 scripts/ci/report_tests.py --json "$CI_OUT/test-summary.json" --markdown "$CI_OUT/test-summary.md" || status=$?
+          if [ -f "$CI_OUT/test-summary.md" ]; then cat "$CI_OUT/test-summary.md" >>"$GITHUB_STEP_SUMMARY"; fi
+          if [ "$status" = 0 ]; then
+            python3 -c 'import json,sys; print("tests=%d" % json.load(open(sys.argv[1]))["total"]["tests"])' \
+              "$CI_OUT/test-summary.json" >>"$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      - name: Executable JAR contents
+        id: jars
+        run: |
+          python3 scripts/ci/check_artifacts.py
+          echo "passed=true" >>"$GITHUB_OUTPUT"
+      - name: Executable JARs start against real MySQL, Redis and Kafka
+        id: smoke
+        run: |
+          scripts/ci/jar_smoke.sh
+          echo "passed=true" >>"$GITHUB_OUTPUT"
+      - name: Upload the sanitized test summary
+        id: summary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # counts, test names and exception types only; raw reports and logs can contain tokens and stay behind
+          name: test-summary-${{ github.sha }}
+          path: ci-out/test-summary.*
+          retention-days: 7
+          if-no-files-found: error
 
-      - name: Build and test
-        run: mvn clean test
+  kafka:
+    name: Kafka persistence (production version, arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    outputs:
+      persistence: ${{ steps.persistence.outputs.passed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull the production broker image
+        run: |
+          image=$(grep -m1 -oE 'apache/kafka:[0-9.]+' docker-compose.yml)
+          docker pull --quiet "$image"
+      - name: Recreate the broker and check what survived
+        id: persistence
+        run: |
+          python3 scripts/validation/kafka_persistence.py
+          echo "passed=true" >>"$GITHUB_OUTPUT"
+
+  # The one check to require: for branch protection, and by a later release workflow before it publishes.
+  ci-passed:
+    name: CI passed
+    needs: [static, secrets, verify, kafka]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require every job to have succeeded and produced its evidence
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/require_jobs.py

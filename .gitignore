@@ -84,3 +84,6 @@ k8s/secret.*.yaml
 *.rendered.yaml
 *-secret.yaml
 secrets/
+
+# Python bytecode from the check scripts
+__pycache__/

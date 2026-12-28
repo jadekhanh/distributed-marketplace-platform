@@ -149,6 +149,7 @@ def main():
         ok = True
     except StepFail as ex:
         say("FAIL %s" % ex)
+        e.save_evidence()
     finally:
         try:
             e.harness("down", timeout=300, check=False)

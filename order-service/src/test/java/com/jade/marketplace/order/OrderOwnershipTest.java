@@ -53,7 +53,7 @@ class OrderOwnershipTest {
     void setUp() {
         orderService = new OrderService(mock(com.jade.marketplace.order.idempotency.CheckoutRequestRepository.class), orderRepository, mock(CartServiceClient.class), userService, sellerClient,
                 mock(ShippingAddressService.class), mock(NotificationServiceClient.class), producer,
-                mock(InventoryServiceClient.class));
+                mock(InventoryServiceClient.class), mock(org.springframework.transaction.PlatformTransactionManager.class));
         paymentService = new PaymentService(paymentClient, orderService);
         order = new Order(1L, new BigDecimal("10.00"));
         order.addItem(new OrderItem(30L, "Synthetic Plush", 5L, 1, new BigDecimal("10.00")));

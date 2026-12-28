@@ -1,6 +1,7 @@
 package com.jade.catalogservice.s3;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -26,14 +27,17 @@ public class ImageUploadService {
     private final S3Service s3Service;
     private final ProductService productService;
     private final ProductRepository productRepository;
+    private final ProductImageValidator validator;
 
     /**
      * Constructor
      */
-    public ImageUploadService(S3Service s3Service, ProductService productService, ProductRepository productRepository) {
+    public ImageUploadService(S3Service s3Service, ProductService productService, ProductRepository productRepository,
+            ProductImageValidator validator) {
         this.s3Service = s3Service;
         this.productService = productService;
         this.productRepository = productRepository;
+        this.validator = validator;
     }
 
     /**
@@ -55,22 +59,20 @@ public class ImageUploadService {
         // confirms that this user owns the product
         productService.validateCurrentUserIsProductOwner(product);
 
-        // check if image file is empty
         if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("Image file is required");
+            throw new InvalidImageException("Image file is required");
         }
-
-        // check if image type is invalid (rejects PDFs, text files, etc.)
-        if (file.getContentType() == null || !file.getContentType().startsWith("image/")) {
-            throw new IllegalArgumentException("Uploaded file must be an image");
+        // checked before the file is read into memory
+        if (file.getSize() > validator.maxBytes()) {
+            throw new InvalidImageException("Image file is too large");
         }
 
         try {
-            // build image key / file name
-            String imageKey = s3Service.buildProductImageKey(productId, file.getOriginalFilename());
+            byte[] bytes = file.getBytes();
+            ProductImageType type = validator.validate(bytes, file.getContentType());
 
-            // upload image bytes to S3
-            s3Service.uploadBytes(imageKey, file.getBytes(), file.getContentType());
+            String imageKey = s3Service.buildProductImageKey(productId, type);
+            s3Service.uploadBytes(imageKey, bytes, type.contentType());
 
             // build image URL
             String imageUrl = s3Service.buildObjectUrl(imageKey);
@@ -82,8 +84,7 @@ public class ImageUploadService {
             return productRepository.save(product);
         }
         catch (IOException e) {
-            throw new RuntimeException("Failed to read image file", e);
+            throw new UncheckedIOException("Failed to read image file", e);
         }
     }
-    
 }

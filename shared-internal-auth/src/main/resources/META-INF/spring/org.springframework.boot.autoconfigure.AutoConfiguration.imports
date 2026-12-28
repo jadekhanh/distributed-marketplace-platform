@@ -1,1 +1,2 @@
 com.jade.internalauth.InternalAuthAutoConfiguration
+com.jade.internalauth.http.RemoteHttpClientAutoConfiguration

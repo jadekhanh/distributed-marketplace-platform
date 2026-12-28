@@ -78,10 +78,19 @@ services:
     # The image's default heap is -Xms1G -Xmx1G, larger than the container limit; the measured live set
     # after young collections was about 160 MiB. A bounded heap keeps the broker well inside the limit.
     mem_limit: ${KAFKA_MEM_LIMIT:-640m}
+    # Records, committed offsets and KRaft metadata all live in the named volume, so recreating the container keeps
+    # them. One broker on one disk: this is durability across restarts, not replication or a backup.
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    stop_grace_period: 60s
     ports:
       - "127.0.0.1:${KAFKA_HOST_PORT:-9092}:9094"
     environment:
       KAFKA_NODE_ID: 1
+      # the image would otherwise write under /tmp. The cluster id is fixed when the volume is first formatted and
+      # must not change afterwards.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-5L6g3nShT-eMCtK--X86sw}
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_LISTENERS: INTERNAL://:9092,HOST://:9094,CONTROLLER://:9093
@@ -501,3 +510,4 @@ services:
 
 volumes:
   mysql_data:
+  kafka_data:

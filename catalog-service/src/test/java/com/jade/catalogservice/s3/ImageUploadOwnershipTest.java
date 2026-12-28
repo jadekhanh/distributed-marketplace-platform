@@ -26,7 +26,8 @@ class ImageUploadOwnershipTest {
     S3Service s3 = mock(S3Service.class);
     ProductService productService = mock(ProductService.class);
     ProductRepository productRepository = mock(ProductRepository.class);
-    ImageUploadService service = new ImageUploadService(s3, productService, productRepository);
+    ImageUploadService service = new ImageUploadService(s3, productService, productRepository,
+            new ProductImageValidator(5_242_880, 12_000_000, 8000));
 
     @Test
     void nonOwnerIsRejectedBeforeAnythingIsUploadedOrSaved() {

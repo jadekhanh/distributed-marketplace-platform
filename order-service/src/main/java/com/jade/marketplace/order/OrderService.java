@@ -1,5 +1,9 @@
 package com.jade.marketplace.order;
 
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.PlatformTransactionManager;
+import java.util.Optional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.regex.Pattern;
@@ -9,7 +13,6 @@ import java.util.Objects;
 import org.springframework.data.domain.Sort;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.hibernate.Hibernate;
 
@@ -58,6 +61,10 @@ public class OrderService {
 
     private final CheckoutRequestRepository checkoutRequests;
 
+    private final TransactionTemplate transactions;
+    private final TransactionTemplate checkoutTransactions;
+    private final KeyedLocks checkoutLocks = new KeyedLocks();
+
     public OrderService(
             CheckoutRequestRepository checkoutRequests,
             OrderRepository orderRepository,
@@ -67,7 +74,8 @@ public class OrderService {
             ShippingAddressService shippingAddressService,
             NotificationServiceClient notificationServiceClient,
             OrderEventProducer orderEventProducer,
-            InventoryServiceClient inventoryServiceClient) {
+            InventoryServiceClient inventoryServiceClient,
+            PlatformTransactionManager transactionManager) {
         this.checkoutRequests = checkoutRequests;
         this.orderRepository = orderRepository;
         this.cartServiceClient = cartServiceClient;
@@ -76,6 +84,10 @@ public class OrderService {
         this.shippingAddressService = shippingAddressService;
         this.orderEventProducer = orderEventProducer;
         this.inventoryServiceClient = inventoryServiceClient;
+        this.transactions = new TransactionTemplate(transactionManager);
+        // READ_COMMITTED: the waiter of a concurrent request must see the order the first one committed
+        this.checkoutTransactions = new TransactionTemplate(transactionManager);
+        this.checkoutTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     /**
@@ -154,26 +166,56 @@ public class OrderService {
     /**
      * Creates an order from the buyer's cart and starts async checkout via Kafka.
      *
-     * <p>One order per (buyer, idempotency key). The claim on the key commits with the order, so a failed checkout
-     * leaves the key free, and a repeat of a committed one returns that order without reading the cart again.
+     * <p>One order per (buyer, idempotency key). The cart and stock reads happen first, with no transaction or
+     * database connection held; only then is one short transaction opened that claims the key, writes the order and
+     * its outbox row. A failed checkout therefore leaves the key free, and a repeat of a committed one returns that
+     * order without reading the cart again.
+     *
+     * <p>Repeats that arrive while the first is still running wait for it in this process. Across processes the
+     * claim on the key still allows only one order.
      */
-    // READ_COMMITTED: the waiter of a concurrent request must see the order the first one committed
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Order placeOrder(PlaceOrderRequest request, String idempotencyKey) {
         if (idempotencyKey == null || !IDEMPOTENCY_KEY.matcher(idempotencyKey).matches()) {
             throw new ValidationException("idempotencyKey must be 8-128 characters from A-Z a-z 0-9 . _ : -");
         }
         AuthenticatedUser user = userService.getCurrentUser();
         String fingerprint = CheckoutFingerprint.of(request);
-        checkoutRequests.claim(user.getId(), idempotencyKey, fingerprint, LocalDateTime.now());
-        CheckoutRequest attempt = checkoutRequests.findForUpdate(user.getId(), idempotencyKey).orElseThrow();
+        return checkoutLocks.withLock(user.getId() + "/" + idempotencyKey,
+                () -> checkout(user.getId(), idempotencyKey, fingerprint, request));
+    }
+
+    private Order checkout(Long buyerId, String key, String fingerprint, PlaceOrderRequest request) {
+        Optional<Order> committed = committedOrder(buyerId, key, fingerprint);
+        if (committed.isPresent()) {
+            return committed.get();
+        }
+        CartDto cart;
+        try {
+            cart = readValidatedCart();
+        } catch (RuntimeException failure) {
+            // another process may have committed this key meanwhile, which empties the cart and takes the stock
+            return committedOrder(buyerId, key, fingerprint).orElseThrow(() -> failure);
+        }
+        return checkoutTransactions.execute(status -> createOrder(buyerId, key, fingerprint, request, cart));
+    }
+
+    private Optional<Order> committedOrder(Long buyerId, String key, String fingerprint) {
+        return checkoutTransactions.execute(status -> checkoutRequests
+                .findById(new CheckoutRequest.Key(buyerId, key))
+                .map(attempt -> {
+                    requireSameRequest(attempt, fingerprint);
+                    return attempt.getOrderId() == null ? null : loaded(findById(attempt.getOrderId()));
+                }));
+    }
+
+    private static void requireSameRequest(CheckoutRequest attempt, String fingerprint) {
         if (!attempt.getRequestFingerprint().equals(fingerprint)) {
             throw new ValidationException("idempotencyKey was already used for a different checkout request");
         }
-        if (attempt.getOrderId() != null) {
-            return loaded(findById(attempt.getOrderId()));
-        }
+    }
 
+    /** Remote reads only. The stock check is advisory: inventory-service reserves atomically later. */
+    private CartDto readValidatedCart() {
         CartDto cart = cartServiceClient.getMyCart();
 
         if (cart.items() == null || cart.items().isEmpty()) {
@@ -183,11 +225,21 @@ public class OrderService {
         for (CartItemDto item : cart.items()) {
             inventoryServiceClient.validateAvailableStock(item.productId(), item.quantity());
         }
+        return cart;
+    }
+
+    private Order createOrder(Long buyerId, String key, String fingerprint, PlaceOrderRequest request, CartDto cart) {
+        checkoutRequests.claim(buyerId, key, fingerprint, LocalDateTime.now());
+        CheckoutRequest attempt = checkoutRequests.findForUpdate(buyerId, key).orElseThrow();
+        requireSameRequest(attempt, fingerprint);
+        if (attempt.getOrderId() != null) {
+            return loaded(findById(attempt.getOrderId()));
+        }
 
         ShippingAddress shippingAddress = shippingAddressService.createAddressForCheckout(request);
         BigDecimal totalAmount = cart.total();
 
-        Order order = new Order(user.getId(), totalAmount);
+        Order order = new Order(buyerId, totalAmount);
         order.setShippingAddress(shippingAddress);
 
         for (CartItemDto cartItem : cart.items()) {
@@ -231,39 +283,43 @@ public class OrderService {
     /**
      * Marks an order as shipped and notifies the buyer
      */
-    @Transactional
     public Order markOrderShipped(@NonNull Long orderId) {
-        SellerProfileDto seller = sellerServiceClient.getMySellerProfile(); // remote call before taking the row lock
-        Order order = lockOrder(orderId);
-        validateSellerOwnsOrder(order, seller);
-        OrderStatusValidator.validateCanShip(order.getStatus());
+        // remote call before the transaction, so no connection or lock waits for seller-service
+        SellerProfileDto seller = sellerServiceClient.getMySellerProfile();
+        return transactions.execute(tx -> {
+            Order order = lockOrder(orderId);
+            validateSellerOwnsOrder(order, seller);
+            OrderStatusValidator.validateCanShip(order.getStatus());
 
-        order.setStatus(OrderStatus.SHIPPED);
-        Order savedOrder = orderRepository.save(order);
+            order.setStatus(OrderStatus.SHIPPED);
+            Order savedOrder = orderRepository.save(order);
 
-        orderEventProducer.publishOrderShipped(
-                new OrderShippedEvent(savedOrder.getId(), savedOrder.getBuyerId()));
+            orderEventProducer.publishOrderShipped(
+                    new OrderShippedEvent(savedOrder.getId(), savedOrder.getBuyerId()));
 
-        return savedOrder;
+            return loaded(savedOrder);
+        });
     }
 
     /**
      * Marks an order as delivered and notifies the buyer
      */
-    @Transactional
     public Order markOrderDelivered(@NonNull Long orderId) {
-        SellerProfileDto seller = sellerServiceClient.getMySellerProfile(); // remote call before taking the row lock
-        Order order = lockOrder(orderId);
-        validateSellerOwnsOrder(order, seller);
-        OrderStatusValidator.validateCanDeliver(order.getStatus());
+        // remote call before the transaction, so no connection or lock waits for seller-service
+        SellerProfileDto seller = sellerServiceClient.getMySellerProfile();
+        return transactions.execute(tx -> {
+            Order order = lockOrder(orderId);
+            validateSellerOwnsOrder(order, seller);
+            OrderStatusValidator.validateCanDeliver(order.getStatus());
 
-        order.setStatus(OrderStatus.DELIVERED);
-        Order savedOrder = orderRepository.save(order);
+            order.setStatus(OrderStatus.DELIVERED);
+            Order savedOrder = orderRepository.save(order);
 
-        orderEventProducer.publishOrderDelivered(
-                new OrderDeliveredEvent(savedOrder.getId(), savedOrder.getBuyerId()));
+            orderEventProducer.publishOrderDelivered(
+                    new OrderDeliveredEvent(savedOrder.getId(), savedOrder.getBuyerId()));
 
-        return savedOrder;
+            return loaded(savedOrder);
+        });
     }
 
     /**
