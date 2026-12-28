@@ -60,6 +60,20 @@ public class Cart {
         this.updatedAt = LocalDateTime.now();
     }
 
+    /** Rebuilds a persisted cart with its stored timestamp (used only when reading the Redis cache). */
+    public static Cart restored(Long id, Long userId, LocalDateTime updatedAt) {
+        Cart cart = new Cart(userId);
+        cart.id = id;
+        cart.updatedAt = updatedAt;
+        return cart;
+    }
+
+    /** Attaches an already persisted item without touching the cart's timestamp. */
+    public void restoreItem(CartItem item) {
+        items.add(item);
+        item.setCart(this);
+    }
+
     public Long getId() {
         return id;
     }

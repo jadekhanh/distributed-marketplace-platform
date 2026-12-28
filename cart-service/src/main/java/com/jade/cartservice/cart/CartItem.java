@@ -43,6 +43,13 @@ public class CartItem {
         this.quantity = quantity;
     }
 
+    /** Rebuilds an item that already exists in the database (used only when reading the Redis cache). */
+    public static CartItem restored(Long id, Long productId, Integer quantity) {
+        CartItem item = new CartItem(productId, quantity);
+        item.id = id;
+        return item;
+    }
+
     public Long getId() {
         return id;
     }

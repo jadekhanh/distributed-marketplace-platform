@@ -1,0 +1,7 @@
+# Optional extra override: publishes ONLY Kafka's HOST listener on loopback so
+# host-side clients can be tested. Set KAFKA_HOST_PORT in the synthetic env file
+# (the advertised HOST listener uses the same value).
+services:
+  kafka:
+    ports:
+      - "127.0.0.1:${KAFKA_HOST_PORT:?set KAFKA_HOST_PORT}:9094"

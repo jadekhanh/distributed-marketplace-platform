@@ -92,7 +92,7 @@ spring:
     name: $SERVICE
   datasource:
     url: jdbc:mysql://\${MYSQL_HOST:localhost}:\${MYSQL_PORT:3306}/\${MYSQL_DATABASE:jade_and_plushies_gang_marketplace}
-    username: \${MYSQL_USER:root}
+    username: \${MYSQL_USER}
     password: \${MYSQL_PASSWORD}
   jpa:
     hibernate:

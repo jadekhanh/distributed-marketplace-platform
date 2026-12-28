@@ -22,6 +22,12 @@ spec:
               port: 6379
             initialDelaySeconds: 5
             periodSeconds: 5
+          # PROPOSED (not deployed)
+          resources:
+            requests:
+              memory: 32Mi
+            limits:
+              memory: 128Mi
 ---
 apiVersion: v1
 kind: Service

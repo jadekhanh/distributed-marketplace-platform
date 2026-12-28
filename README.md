@@ -453,7 +453,7 @@ GraphQL moderateDeleteReview (admin) → delete any review
 
 ## Databases (one per service)
 
-Init script: `scripts/mysql-init-databases.sql`
+Init script: `scripts/mysql/init-accounts.sh` (creates the nine schemas and the 18 service accounts; see [Database accounts and privileges](#database-accounts-and-privileges)).
 
 | Database                   | Service              | Main tables                             |
 | -------------------------- | -------------------- | --------------------------------------- |
@@ -487,19 +487,58 @@ cp .env.example .env
 
 | Variable              | Required | Notes                                                                                   |
 | --------------------- | -------- | --------------------------------------------------------------------------------------- |
-| `MYSQL_ROOT_PASSWORD` | Yes      | Non-empty. Docker Compose refuses to start if it is missing or empty.                   |
+| `MYSQL_ROOT_PASSWORD` | Yes      | Non-empty. Used **only** by the MySQL container (initialization and health check). It is not passed to any application container. |
+| `MYSQL_<SVC>_APP_PASSWORD`, `MYSQL_<SVC>_MIGRATION_PASSWORD` | Yes | 18 variables, one runtime and one migration password for each of `AUTH CART CATALOG INVENTORY NOTIFICATION ORDER PAYMENT REVIEW SELLER`. At least 20 characters from `A-Za-z0-9+/=_.:@%^*,~-`, all different. Generate them with `scripts/mysql/generate-db-passwords.sh <file>` (see below). |
 | `JWT_SECRET`          | Yes      | Non-empty, at least 32 characters, shared by all nine services (e.g. `openssl rand -base64 48`). Compose and each service refuse to start without it. |
 | `INTERNAL_AUTH_KEY_ORDER_SERVICE`, `INTERNAL_AUTH_KEY_CART_SERVICE`, `INTERNAL_AUTH_KEY_CATALOG_SERVICE`, `INTERNAL_AUTH_KEY_SELLER_SERVICE`, `INTERNAL_AUTH_KEY_REVIEW_SERVICE` | Yes | One independent random key per **calling** service, each at least 32 characters, different from `JWT_SECRET` and from each other (e.g. `openssl rand -base64 48`). Compose refuses to start without them; each service maps its own key to `INTERNAL_AUTH_SIGNING_KEY` and receivers read the keys of the callers they accept. |
 | `GRAPHIQL_ENABLED`    | No       | `false` by default. Set `true` only on a development machine to serve `/graphiql`.       |
-| `MYSQL_PORT`          | Yes      | Host port for MySQL (e.g. `3306`).                                                      |
-| `REDIS_PORT`          | Yes      | Host port for Redis (e.g. `6379`).                                                      |
+| `MYSQL_PORT`          | No       | Host (loopback) port for MySQL, default `3306`.                                         |
+| `REDIS_PORT`          | No       | Host (loopback) port for Redis, default `6379`.                                         |
+| `APP_MEM_LIMIT`, `MYSQL_MEM_LIMIT`, `REDIS_MEM_LIMIT`, `KAFKA_MEM_LIMIT`, `KAFKA_HEAP_OPTS_BROKER` | No | Container memory limits and Kafka broker heap; defaults `640m`, `768m`, `128m`, `640m`, `-Xms128m -Xmx384m`. |
+| `KAFKA_HOST_PORT`     | No       | Host (loopback) port for Kafka's host listener, default `9092`. Also used in the advertised address `localhost:<port>`. |
 | `AWS_REGION`          | Yes      | e.g. `us-east-2`.                                                                       |
 | `AWS_S3_BUCKET`       | Image upload | Bucket name only. AWS credentials are not read from `.env`.                         |
 
 There are no default values for `JWT_SECRET` or the database password in the
 application configuration. When running a service outside Docker Compose, export
-`JWT_SECRET` and `MYSQL_PASSWORD` (the MySQL password; Compose maps it from
-`MYSQL_ROOT_PASSWORD`) in your shell.
+`JWT_SECRET`, `MYSQL_USER` and `MYSQL_PASSWORD` (that service's own runtime account, for example `mp_auth_app`) in your shell. To let Flyway use the separate migration account also set `MYSQL_MIGRATION_USER` and `MYSQL_MIGRATION_PASSWORD`; if they are unset Flyway uses the runtime account, which has no DDL privileges and will fail on a schema that needs migrating.
+
+### Database accounts and privileges
+
+Each service has two MySQL accounts, both restricted to its own schema. No application uses `root`, no account has `GRANT OPTION` or any global privilege, and no password is shared.
+
+| Account               | Used by            | Privileges on its own schema (`marketplace\_<svc>`.*)            |
+| --------------------- | ------------------ | ---------------------------------------------------------------- |
+| `mp_<svc>_app`        | the running service (Hibernate, JDBC) | `SELECT, INSERT, UPDATE, DELETE`                |
+| `mp_<svc>_migrate`    | Flyway only (`MYSQL_MIGRATION_USER`)  | the above plus `CREATE, ALTER, INDEX, REFERENCES` |
+
+- The audit found no cross-schema SQL or Java: services reach each other's data only through HTTP and Kafka.
+- Underscores in database names are escaped in the grants (`marketplace\_auth`), because an unescaped `_` is a one-character wildcard that would also match, for example, `marketplaceXauth`. Automated tests check this against decoy schemas.
+- `DROP` is deliberately **not** granted. At database level it would also allow `DROP DATABASE` on the account's own schema. Existing migrations need only `CREATE TABLE`, `CREATE INDEX`, `ALTER TABLE`, data statements and foreign keys. A future migration that needs `DROP TABLE`, `RENAME` or triggers needs a deliberate, reviewed administrator grant.
+- Spring Boot wiring: `spring.datasource.username/password` come from `MYSQL_USER`/`MYSQL_PASSWORD` with no default (the service refuses to start if they are blank); `spring.flyway.user/password` come from `MYSQL_MIGRATION_USER`/`MYSQL_MIGRATION_PASSWORD`. The application's own connection pool never holds DDL rights.
+
+**Recommended local setup**
+
+```bash
+cp .env.example .env                                   # then set MYSQL_ROOT_PASSWORD, JWT_SECRET, INTERNAL_AUTH_KEY_*
+scripts/mysql/generate-db-passwords.sh /tmp/db.env     # writes 18 random passwords (mode 600), prints none; refuses to overwrite
+cat /tmp/db.env >> .env && rm /tmp/db.env              # append them to your git-ignored .env
+```
+
+**Fresh initialization.** The `mysql:8.4` image runs `/docker-entrypoint-initdb.d/*` **only when the data directory is empty**. `scripts/mysql/init-accounts.sh` is mounted there (it must stay executable, mode 755). It validates every password against the pattern above (so nothing needs escaping and an invalid value aborts without being echoed), uses `CREATE DATABASE/USER IF NOT EXISTS` and re-applies the grants, and never alters or drops anything. Passwords are read from the container environment, never from argv or committed SQL, and are not logged. The MySQL health check passes only when all nine schemas and all 18 `mp_*` accounts exist, so Compose does not start applications earlier.
+
+**Important:** changing a password variable in `.env` does **not** change an account that already exists in a data volume, because the script does not run again. Recreating the container with the same volume keeps the old passwords (verified). Rotate by `ALTER USER` as an administrator, then update `.env`.
+
+### Moving an existing database to these accounts (non-destructive)
+
+If you already have a development volume created by the older layout (everything connected as `root`), the init script will not run on it. Nothing below deletes data, resets the volume or rewrites Flyway history. Take a backup first (for example `mysqldump` of each schema, or a copy of the volume while MySQL is stopped).
+
+1. **Assess.** As an administrator, list `SELECT user, host FROM mysql.user` and `SHOW GRANTS FOR ...` for any account the services use. Check that the nine schemas exist and, per schema, that `flyway_schema_history` exists. Do not print or store password hashes.
+2. **Provision.** Add the 18 password variables to `.env`, then run the same script against the running server as `root`, from the container so that the passwords come from its environment: `docker compose exec mysql bash /docker-entrypoint-initdb.d/01-init-accounts.sh` (the container must have been recreated with the 18 variables, which does not touch the volume). The script only creates missing accounts and re-applies grants, so it can be repeated.
+3. **Transition.** Verify as each new account (`mysql -u mp_<svc>_app`) that it can read its schema and cannot read another. Then start the services with the new `docker-compose.yml`; they now connect with their own accounts. Flyway runs as the migrate account and finds the existing history.
+4. **Validate.** Check `flyway_schema_history.installed_by` for new migrations, the processlist for `mp_*_app` connections, and run a read and a write through each service.
+5. **Roll back.** The old `root` login still exists. Restore the previous `docker-compose.yml` and `.env`, or point `MYSQL_USER`/`MYSQL_PASSWORD` back at root. Optionally `DROP USER` the `mp_*` accounts afterwards.
+6. **Schemas without Flyway history.** If a schema has tables but no `flyway_schema_history` (for example created by Hibernate `update`), do **not** let Flyway baseline it automatically. Compare its tables with the migrations by hand, and only then decide on a deliberate `baseline` or repair as a separate, reviewed step.
 
 ### Configure AWS (for image upload)
 
@@ -512,10 +551,10 @@ aws configure
 ### Start infrastructure
 
 ```bash
-docker compose up -d
+docker compose up -d mysql redis kafka kafka-init
 ```
 
-This starts MySQL (nine databases via init script), Redis, and Kafka.
+This starts MySQL (nine databases via init script), Redis, Kafka and the one-shot `kafka-init` job that creates the Kafka topics (see "Startup order, health checks and Kafka topics" below). `docker compose up -d` (no names) starts everything.
 
 ### Run all services
 
@@ -526,7 +565,7 @@ docker compose up -d --build
 Or run each service locally:
 
 ```bash
-docker compose up -d mysql redis kafka
+docker compose up -d mysql redis kafka kafka-init
 
 mvn spring-boot:run -pl order-service
 mvn spring-boot:run -pl inventory-service
@@ -652,13 +691,155 @@ Current limitations:
 - Testcontainers is pinned to 1.21.4 in auth-service because the Spring Boot-managed 1.21.0 failed to connect to Docker Engine 29 on the development machine.
 - GitHub Actions still runs only `mvn clean test`.
 
+### Networking (Docker Compose)
+
+Inside the Compose network, containers reach each other by **service name and container port**; `localhost` inside a container is the container itself and must never be used.
+
+| Purpose | From another container | From your machine (loopback only) |
+| --- | --- | --- |
+| MySQL | `mysql:3306` | `127.0.0.1:${MYSQL_PORT:-3306}` |
+| Redis | `redis:6379` | `127.0.0.1:${REDIS_PORT:-6379}` |
+| Kafka | `kafka:9092` (INTERNAL listener) | `localhost:${KAFKA_HOST_PORT:-9092}` (HOST listener, container port 9094) |
+| Kafka controller | `kafka:9093` (KRaft quorum, internal only, never published) | not available |
+| order / inventory / payment / auth | `order-service:8080`, `inventory-service:8081`, `payment-service:8082`, `auth-service:8083` | `127.0.0.1:8080` … `8083` |
+| catalog / cart / seller / notification / review | `catalog-service:8084`, `cart-service:8085`, `seller-service:8086`, `notification-service:8087`, `review-service:8088` | `127.0.0.1:8084` … `8088` |
+
+- Every published port is bound to `127.0.0.1`; nothing is reachable from other machines. Kafka's listeners are PLAINTEXT with no authentication, which is acceptable only because of this loopback binding.
+- Kafka advertises two addresses: `kafka:9092` to clients on the Compose network and `localhost:<KAFKA_HOST_PORT>` to host clients. A host-side app (`mvn spring-boot:run`) therefore uses the defaults (`localhost:9092`, `localhost:3306`, ...), while containers receive `KAFKA_BOOTSTRAP_SERVERS=kafka:9092`, `MYSQL_HOST=mysql`, `REDIS_HOST=redis` and `*_SERVICE_URL=http://<service>:<port>` from `docker-compose.yml`.
+- Service-to-service calls also need the `INTERNAL_AUTH_*` keys listed above; Compose wires each service's own key as `INTERNAL_AUTH_SIGNING_KEY` and the keys of its accepted callers as `INTERNAL_AUTH_KEY_<CALLER>_SERVICE`.
+- Containers have no fixed `container_name`, so several Compose projects can coexist (`docker compose -p other up`); only the loopback host ports must differ (override `MYSQL_PORT`, `REDIS_PORT`, `KAFKA_HOST_PORT`; the application ports 8080-8088 are fixed).
+- `EXPOSE` is deliberately not set in the shared `Dockerfile`: it is only metadata, the nine services listen on different ports (`SERVER_PORT`), and one image recipe cannot name the right one.
+- Upgrading from the previous layout: older containers named `marketplace-*` are not reused. Remove them yourself if you no longer need them; the `mysql_data` volume keeps its name and is reused.
+- Isolated check (no `.env`, synthetic secrets, unique project name, nothing published): `scripts/validation/validate-network.sh config` renders and statically checks the Compose files without starting anything; `up SERVICE...`, `exec`, `down` run and remove a test-owned project from the locally built `task09-*:t9` images (rebuild them first: they must contain the code under test).
+
+Known limitations: Redis has no authentication, and MySQL is protected only by its per-service accounts. See also the limitations at the end of the next section.
+
+### Startup order, health checks and Kafka topics
+
+**Health checks (Compose)**
+
+| Service | Healthy when | Notes |
+| --- | --- | --- |
+| `mysql` | the real server answers over TCP **and** all nine `marketplace*` schemas exist | the temporary socket-only server used while the init script runs does not count; the password is read from the container environment and never printed. A pre-existing `mysql_data` volume that lacks one of the nine schemas will never become healthy: create the schema or reset the volume. |
+| `redis` | `redis-cli ping` returns `PONG` | |
+| `kafka` | a Kafka protocol request (`kafka-broker-api-versions.sh`) to the INTERNAL listener succeeds | not just an open TCP port; the probe JVM is capped at 64 MB |
+| `kafka-init` | exits 0 | one-shot, see below |
+| each application | `GET /actuator/health/readiness` on its own container port returns HTTP 200 | readiness = Spring readiness state + database connectivity |
+
+- Application `GET /actuator/health/liveness` reports only the process state and never depends on MySQL, Redis, Kafka or other services, so an outage elsewhere cannot make an orchestrator restart healthy services. Compose does not restart on "unhealthy"; the Compose probe uses readiness only to order startup. `GET /actuator/health/liveness|readiness|` are unauthenticated and return only `{"status":"UP|DOWN"}` (details and components are hidden); everything else keeps its previous authorization.
+- The probes use `curl`, which the `eclipse-temurin:21-jre` runtime image already contains. Probe timing: interval 15 s, start period 90 s (checked every 3 s while starting).
+
+**Startup dependencies (long-form `depends_on`)**
+
+| Service | Waits for |
+| --- | --- |
+| auth, seller | `mysql` healthy |
+| payment, notification, order, review | `mysql` healthy, `kafka-init` completed successfully |
+| inventory, catalog, cart | `mysql` healthy, `redis` healthy, `kafka-init` completed successfully |
+
+Application services never depend on each other (order ↔ seller, cart ↔ catalog, ... call each other at run time and would form cycles); runtime calls to a peer that is not up yet fail until it is. Because each service declares only what it needs, you can start a subset: `docker compose up -d --wait inventory-service` starts and waits for MySQL, Redis, Kafka and `kafka-init` first, then the service.
+
+**Kafka topic provisioning**
+
+- Single source of truth: `scripts/kafka/topics.txt` (12 business topics + `marketplace-dlq`, each 3 partitions, replication factor 1 for the single-broker setup). `scripts/kafka/init-topics.sh` runs in the one-shot `kafka-init` service: it creates missing topics only, never alters or deletes existing ones, and **exits non-zero** if an existing topic has a different partition count or replication factor, or if `marketplace-dlq` has fewer partitions than any other topic. Running it again is a no-op.
+- The broker has `auto.create.topics.enable=false`, so a consumer or producer can no longer create a 1-partition topic by accident.
+- The applications still declare the same topics as Spring `NewTopic` beans (order-service all of them; others the dead-letter topic and `product-updated`). They use the same settings and are harmless duplicates; `KafkaTopicProvisioningConsistencyTest` fails the build if `topics.txt` and the `KafkaTopics` constants in `shared-kafka-events` drift apart. If you change a topic, change both.
+- Running services from your IDE against Compose infrastructure: start `kafka-init` once (see "Start infrastructure").
+
+**Failure recovery and the dead-letter topic** (all Kafka consumers use `KafkaDlqListenerFactory` from `shared-kafka-events`)
+
+| Failure | Behaviour |
+| --- | --- |
+| listener throws (business error) | retried twice, 1 s apart, then the event is published as JSON to `marketplace-dlq` (same partition number as the source) |
+| value cannot be deserialized (malformed JSON, missing `__TypeId__` header, class outside `com.jade.marketplace.shared.kafka.events`) | **not retried**; the original raw bytes are published to `marketplace-dlq`; the next record in the same partition is processed normally |
+| event type valid but not what the listener accepts | not retried; dead-lettered |
+| dead-letter publication fails (broker unreachable) | the offset is **not** committed; the record is retried at a bounded rate; it is not silently dropped |
+
+Dead-letter records carry `kafka_dlt-*` headers (original topic, partition, offset, exception class and message). Parse errors do not copy the payload text into logs or headers. Nothing consumes `marketplace-dlq` yet and there is no replay tool.
+
+**Limitations:** no transactional outbox (events are still sent before the database commit); no DLQ alerting or replay; only readiness gates startup, so a dependency that fails later is not detected by Compose; the single Kafka broker keeps data in an anonymous volume; a migration that needs `DROP`/`RENAME` needs a manual grant (see Database accounts); all accounts allow any host (`'%'`) and rely on the Compose network and loopback port binding; the nine services together do not fit a 3.8 GiB Docker VM (see Resource measurements).
+
+### Build Docker images
+
+One multi-stage `Dockerfile` builds every service; choose it with `SERVICE_MODULE`:
+
+```bash
+docker build --build-arg SERVICE_MODULE=auth-service -t marketplace/auth-service:local .
+```
+
+Requires BuildKit (default in current Docker). The first build downloads Maven dependencies into a BuildKit cache mount (`id=marketplace-m2`); later builds, including after source changes, reuse it. The build uses `maven:3.9-eclipse-temurin-21` and the runtime image is `eclipse-temurin:21-jre` (override with `--build-arg MAVEN_IMAGE=... JRE_IMAGE=...`). Tests are not run in the image build (`mvn clean verify` does that).
+
+- `.dockerignore` keeps the build context to about 56 kB: it excludes `.git`, `.env*`, key/certificate/credential/secret files, `k8s/`, `target/`, `src/test/`, logs and IDE files. Do not add a real secret file to the repository root and assume it is safe: the ignore list is a safety net, not a secret store.
+- The image contains only the executable JAR, runs as non-root `10001:10001` and has no secrets. Everything (database, `JWT_SECRET`, `INTERNAL_AUTH_*`, service URLs, `SERVER_PORT`) is supplied at run time. JVM options default to `-XX:MaxRAMPercentage=50 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError` (see [Resource measurements](#resource-measurements-and-capacity-planning)) and can be replaced with `-e JDK_JAVA_OPTIONS=...`.
+- The root filesystem can be read-only if `/tmp` is a writable tmpfs (`--read-only --tmpfs /tmp`); this was verified for auth-service.
+- Built and tested natively on arm64 only; an amd64 build has not been performed. There is no image `HEALTHCHECK` (use `/actuator/health` from the orchestrator). Images are local only and are not pushed anywhere.
+
+### End-to-end checkout smoke test
+
+`scripts/validation/e2e_checkout.py` drives the real public GraphQL APIs in an isolated Compose project (unique `task09-*` name, synthetic secrets, fresh MySQL with the 18 service accounts, real Kafka and Redis, nothing published to the host, the real `.env` is never read). API calls are made with `curl` inside each service's own container and credentials travel over stdin. It prints only identifiers, never tokens, passwords or raw responses; it removes everything it created in a `finally` block and exits non-zero if any mandatory step fails. Steps are reported as PASS, FAIL or SKIPPED (not executed because a prerequisite failed).
+
+```bash
+# build the images first (they must contain the code under test), then:
+python3 -I scripts/validation/e2e_checkout.py --mode staged   # small Docker VM: services start in groups
+python3 -I scripts/validation/e2e_checkout.py --mode all      # all nine at once; needs a larger VM / CI runner
+```
+
+Environment override for images: `E2E_IMAGE_OVERRIDES=VAL_IMG_CART=my-cart:tag` (comma separated, any `VAL_IMG_<SERVICE>`).
+
+**Workflow (verified):** register seller -> `createSellerProfile` (seller-service asks auth-service to grant `SELLER`; a new login is required because roles live in the JWT) -> `createCategory` (seller or admin) -> `createProduct` (catalog-service resolves the seller profile and creates the inventory row; the API requires at least one image URL string, no upload happens) -> buyer registers, reads the product, `addToCart` x2, reads the cart twice (MySQL, then Redis), `placeOrder` -> asynchronous `order-placed` -> inventory reservation -> simulated payment (always COMPLETED unless an exception occurs, there is no provider) -> `order-confirmed` -> order CONFIRMED. The harness then checks MySQL (one order, one item, quantity 2 at 25.00, total 50.00, one reservation of 2, available stock 8, one COMPLETED payment), the idempotency tables, one Kafka record per topic for the order read with isolated observer groups, an empty DLQ, the cleared cart, the buyer's three notifications (ORDER_PLACED, PAYMENT_PROCESSED, ORDER_CONFIRMED), the seller dashboard (1 order, revenue 50.0, 1 pending fulfilment), a review with its `review-added` event and the seller's notification, and three denial cases (another buyer reading the order, a buyer opening the seller dashboard, another buyer editing the review).
+
+**Runtime dependencies discovered:** `catalog-service` calls `seller-service` on every product read, so seller-service must stay up while buyers browse, add to cart or check out; cart and order read products through catalog-service; order-service needs only cart and inventory synchronously (auth-service only for resolving the `buyer` field); notification-service can start late because its consumers read from the earliest offset.
+
+**Local result (Apple M1, Docker VM 3.83 GiB, host under memory pressure):** all 24 steps passed in the staged mode (about 7-13 minutes; the host's load made individual service starts range from 10 s to over 100 s). Container memory observed at stage boundaries peaked at about 2.5 GiB with ten containers. Starting **all nine services at once** was attempted and did not complete: the ninth JVM needed more than 300 s to start while the other eight ran, so the full simultaneous stack is not verified on this machine; use a larger VM or CI runner for `--mode all`. The test checks one successful order and does not prove exactly-once delivery, concurrency safety, failure recovery or payment-failure paths (planned for the next stage). The catalog's own `quantity` still shows 10 after the purchase (inventory shows 8); the seller dashboard reads the catalog copy.
+
+### Resource measurements and capacity planning
+
+Measured on an Apple M1 (8 GB host, host swap already in use) with Docker Desktop at 8 CPUs / 3.83 GiB, Java 21, one service at a time on top of MySQL 8.4, Redis 7 and Kafka 3.9.1 (isolated harness, synthetic credentials, the new non-root database accounts). Values are `docker stats` / cgroup readings: **container memory includes page cache (30-80 MiB) and is not the same as heap**. Samples are about one per second over a 30-60 s window. These are single runs on a shared laptop: startup times varied up to 2x between identical configurations (one service booted in 7.2 s and 14.5 s), so treat timings as indicative and memory as the more reliable figure. Nothing here is a load test or a throughput claim.
+
+| Service (limit 640 MiB) | Boot (log) | Peak memory during start + smoke | Idle memory | Idle CPU avg |
+| --- | --- | --- | --- | --- |
+| auth | 11.9 s | 333 MiB | 334 MiB | 1.7 % |
+| seller | 11.7 s | 381 MiB | 317 MiB | 1.3 % |
+| catalog | 10.6 s | 485 MiB | 458 MiB | 2.7 % |
+| cart | 8.7 s | 460 MiB | 388 MiB | 3.0 % |
+| review | 6.2 s | 394 MiB | 321 MiB | 1.4 % |
+| order | 7.9 s | 429 MiB | 365 MiB | 6.4 % |
+| inventory | 8.0 s | 432 MiB | 379 MiB | 8.0 % |
+| payment | 5.8 s | 378 MiB | 321 MiB | 3.9 % |
+| notification | 6.7 s | 416 MiB | 363 MiB | 7.6 % |
+
+All nine started with their own migration and runtime accounts, 0 restarts, no OOM kills. Start-up uses about three CPU cores for roughly ten seconds per JVM; idle use is a few percent of one core. Infrastructure (steady state): MySQL about 480 MiB (452-500), Kafka about 345 MiB (306-435; it was 500-630 MiB with the image's default 1 GiB heap), Redis about 12 MiB, `kafka-init` at most 87 MiB for ten seconds.
+
+Where the memory goes (auth, `-Xlog:gc`, exit heap report): live heap after collection 35-55 MiB, committed heap 75-125 MiB, **Metaspace 90-135 MiB**, the rest code cache, thread stacks and buffers. Non-heap memory is therefore 250-330 MiB per service and dominates, so the heap setting hardly changes the footprint.
+
+| Experiment (auth / catalog / inventory, 512 MiB limit, identical workload) | Result |
+| --- | --- |
+| Previous default `MaxRAMPercentage=70` (the JVM picks Serial GC below 1792 MiB) | idle 346-352 / 410-416 / 388 MiB |
+| `MaxRAMPercentage=50` + explicit Serial GC | idle 343 / 416 / 362 MiB: no measurable difference in memory; it only lowers the heap ceiling |
+| Above + `-XX:TieredStopAtLevel=1` (C1 only) | about 30-50 MiB less (298-327 / 376-381 / 325 MiB) and a lower start-up CPU peak, but bcrypt-heavy auth requests were 25-35 % slower (about 190-215 ms vs 134-167 ms average); not adopted, available as an opt-in |
+| No container limit (JVM sees the whole VM, picks G1, 70 % heap) | idle 457 / 561 MiB: 110-150 MiB more per service for the same work |
+
+The workloads were 100 register + 100 login (auth), 150 category + 150 product GraphQL reads (catalog), and 300 unauthenticated requests plus 100 malformed Kafka records through the real listener to the DLQ (inventory); latency differences between runs of the same configuration were as large as those between configurations.
+
+Decisions: every application container is limited to **640 MiB** (`APP_MEM_LIMIT`), heap ceiling 320 MiB (`MaxRAMPercentage=50`), Serial GC pinned so a larger limit does not silently switch to G1; with 50 % the heap ceiling plus the measured non-heap memory still fits the limit, whereas 70 % of 512 MiB (360 MiB) plus 250-330 MiB did not. MySQL 768 MiB, Redis 128 MiB (`maxmemory 96mb`, `noeviction`), Kafka 640 MiB with `-Xms128m -Xmx384m`, `kafka-init` 256 MiB. No CPU limits. Override with `APP_MEM_LIMIT`, `MYSQL_MEM_LIMIT`, `REDIS_MEM_LIMIT`, `KAFKA_MEM_LIMIT`, `KAFKA_HEAP_OPTS_BROKER`, or `JDK_JAVA_OPTIONS` in a `docker-compose.override.yml`.
+
+**Preliminary budget (estimate: services were measured one at a time, not all together).** Nine applications about 3.2 GiB idle and about 4.0 GiB as a planning figure with workload headroom, plus MySQL, Kafka and Redis about 1.0 GiB, plus the operating system and container runtime about 0.5-0.8 GiB: roughly 5.5-6 GiB, with the sum of all hard limits about 7.4 GiB.
+
+| Machine memory | Verdict for a temporary demonstration |
+| --- | --- |
+| 4 GiB | Unsuitable for all nine services (idle container memory alone is about 4.2 GiB); a subset of about five services plus infrastructure is plausible. |
+| 8 GiB | Reasonable but with limited headroom (about 2 GiB): start services in groups rather than all at once and avoid running builds on the same host. |
+| 16 GiB | Comfortable; room to raise `APP_MEM_LIMIT` to 768m and for concurrent workload. |
+
+Also assume at least 4 vCPUs so that start-up does not stretch (unverified; measured on 8). The Kubernetes manifests carry the same memory figures as **proposals** (requests 448 MiB, limit 640 MiB, no CPU limit) and have not been deployed.
+
 ### Stop dependencies
 
 ```bash
 docker compose down
 ```
 
-Reset databases: `docker compose down -v && docker compose up -d`
+Reset databases (destroys all data in the volume, then re-runs initialization): `docker compose down -v && docker compose up -d`
 
 ### Kubernetes (local)
 

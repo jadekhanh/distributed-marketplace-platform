@@ -8,7 +8,7 @@ spring:
 
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:marketplace_order}
-    username: ${MYSQL_USER:root}
+    username: ${MYSQL_USER}
     password: ${MYSQL_PASSWORD}
 
   jpa:
@@ -18,6 +18,10 @@ spring:
 
   flyway:
     enabled: true
+    # Schema changes run under a separate DDL-capable account when MYSQL_MIGRATION_USER/PASSWORD are set;
+    # otherwise they fall back to the runtime account (which only has DML rights in the shipped setup). Compose and Kubernetes set MYSQL_REQUIRE_MIGRATION_ACCOUNT=true, which makes the fallback a startup error.
+    user: ${MYSQL_MIGRATION_USER:${MYSQL_USER}}
+    password: ${MYSQL_MIGRATION_PASSWORD:${MYSQL_PASSWORD}}
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -40,6 +44,14 @@ management:
   endpoint:
     health:
       show-details: never
+      show-components: never
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db
 
 info:
   app:

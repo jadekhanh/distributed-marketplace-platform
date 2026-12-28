@@ -38,9 +38,9 @@ public class CartService {
     }
 
     /**
-     * Returns the current user's cart from Redis cache if exists, or loads it from
-     * MySQL and
-     * caches it
+     * Read path: returns the current user's cart from the Redis cache when a complete, compatible entry
+     * exists, otherwise loads it from MySQL and (re)writes the cache. The two paths return the same
+     * ids, quantities and timestamp. Never used for mutations (see {@link #loadCartForUpdate}).
      */
     @Transactional
     public Cart getCart() {
@@ -48,12 +48,26 @@ public class CartService {
         String cachedCartJson = cartCacheService.getCachedCart(userId);
 
         if (cachedCartJson != null) {
-            return cartCacheSerializer.deserialize(cachedCartJson, userId);
+            Optional<Cart> cached = cartCacheSerializer.deserialize(cachedCartJson, userId);
+            if (cached.isPresent()) {
+                return cached.get();
+            }
+            cartCacheService.removeCart(userId); // incompatible or foreign entry: drop it and reload
         }
 
         Cart cart = cartRepository.findByUserId(userId).orElseGet(() -> cartRepository.save(new Cart(userId)));
         cartCacheService.cacheCart(userId, cartCacheSerializer.serialize(cart));
         return cart;
+    }
+
+    /**
+     * Write path: always starts from the persisted cart (never from a cache snapshot), so saving it
+     * updates the existing rows instead of re-inserting every item under a new id.
+     */
+    private Cart loadCartForUpdate() {
+        Long userId = currentUserService.getCurrentUserId();
+        // findByUserId fetches the items with an entity graph, so the detached result is fully loaded
+        return cartRepository.findByUserId(userId).orElseGet(() -> cartRepository.save(new Cart(userId)));
     }
 
     /**
@@ -75,7 +89,7 @@ public class CartService {
      * validation
      */
     public Cart addToCart(AddToCartRequest request) {
-        Cart cart = getCart();
+        Cart cart = loadCartForUpdate();
         Long productId = Objects.requireNonNull(request.productId());
         validateProductExists(productId);
 
@@ -105,7 +119,7 @@ public class CartService {
      * Changes the quantity of an existing cart item after stock validation
      */
     public Cart updateCart(UpdateCartItemRequest request) {
-        Cart cart = getCart();
+        Cart cart = loadCartForUpdate();
         Long productId = Objects.requireNonNull(request.productId());
         validateProductExists(productId);
 
@@ -129,7 +143,7 @@ public class CartService {
      * Removes one product from the current user's cart
      */
     public Cart removeFromCart(Long productId) {
-        Cart cart = getCart();
+        Cart cart = loadCartForUpdate();
         CartItem cartItem = findItemByProductId(cart, productId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found in cart with id: " + productId));
 
@@ -145,7 +159,7 @@ public class CartService {
      * Removes every item from the current user's cart
      */
     public Cart removeAllFromCart() {
-        Cart cart = getCart();
+        Cart cart = loadCartForUpdate();
         cart.clearCart();
         cart.updated();
 

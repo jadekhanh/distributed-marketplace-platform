@@ -1,5 +1,7 @@
 package com.jade.cartservice.redis;
 
+import java.util.Optional;
+
 import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -32,14 +34,15 @@ public class CartCacheSerializer {
     }
 
     /**
-     * Deserializes the Cart object from a JSON string
+     * Deserializes a cached cart for the given owner. Returns empty for anything that is not a
+     * compatible, complete snapshot of that user's cart (corrupt JSON, an older cache format, another
+     * user's data); the caller then reloads from MySQL and overwrites the entry.
      */
-    public Cart deserialize(String cartJson, Long userId) {
+    public Optional<Cart> deserialize(String cartJson, Long userId) {
         try {
-            CartCacheSnapshot snapshot = objectMapper.readValue(cartJson, CartCacheSnapshot.class);
-            return snapshot.toCart(userId);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to deserialize cart cache JSON", e);
+            return objectMapper.readValue(cartJson, CartCacheSnapshot.class).toCart(userId);
+        } catch (JsonProcessingException | RuntimeException e) {
+            return Optional.empty();
         }
     }
 }

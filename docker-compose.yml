@@ -1,58 +1,148 @@
+# Memory limits measured on the local profile (see README, "Resource measurements"). Every application
+# container gets the same limit; override with APP_MEM_LIMIT (for example 768m) in .env or the shell.
+# The JVM heap is derived from the limit by JDK_JAVA_OPTIONS in the image (-XX:MaxRAMPercentage=50), so
+# raising the limit raises the heap ceiling proportionally. No CPU limits are set (startup is CPU-bound for
+# about ten seconds; idle usage is far below one core).
+x-app-resources: &app-resources
+  mem_limit: ${APP_MEM_LIMIT:-640m}
+
 services:
   mysql:
     image: mysql:8.4
-    container_name: marketplace-mysql
     restart: unless-stopped
+    # Measured 417-483 MiB under the startup + smoke workloads (InnoDB buffer pool default 128 MiB).
+    mem_limit: ${MYSQL_MEM_LIMIT:-768m}
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
-      MYSQL_DATABASE: marketplace_auth
+      MYSQL_AUTH_APP_PASSWORD: ${MYSQL_AUTH_APP_PASSWORD:?MYSQL_AUTH_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_AUTH_MIGRATION_PASSWORD: ${MYSQL_AUTH_MIGRATION_PASSWORD:?MYSQL_AUTH_MIGRATION_PASSWORD must be set (min 20 chars)}
+      MYSQL_CART_APP_PASSWORD: ${MYSQL_CART_APP_PASSWORD:?MYSQL_CART_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_CART_MIGRATION_PASSWORD: ${MYSQL_CART_MIGRATION_PASSWORD:?MYSQL_CART_MIGRATION_PASSWORD must be set (min 20 chars)}
+      MYSQL_CATALOG_APP_PASSWORD: ${MYSQL_CATALOG_APP_PASSWORD:?MYSQL_CATALOG_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_CATALOG_MIGRATION_PASSWORD: ${MYSQL_CATALOG_MIGRATION_PASSWORD:?MYSQL_CATALOG_MIGRATION_PASSWORD must be set (min 20 chars)}
+      MYSQL_INVENTORY_APP_PASSWORD: ${MYSQL_INVENTORY_APP_PASSWORD:?MYSQL_INVENTORY_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_INVENTORY_MIGRATION_PASSWORD: ${MYSQL_INVENTORY_MIGRATION_PASSWORD:?MYSQL_INVENTORY_MIGRATION_PASSWORD must be set (min 20 chars)}
+      MYSQL_NOTIFICATION_APP_PASSWORD: ${MYSQL_NOTIFICATION_APP_PASSWORD:?MYSQL_NOTIFICATION_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_NOTIFICATION_MIGRATION_PASSWORD: ${MYSQL_NOTIFICATION_MIGRATION_PASSWORD:?MYSQL_NOTIFICATION_MIGRATION_PASSWORD must be set (min 20 chars)}
+      MYSQL_ORDER_APP_PASSWORD: ${MYSQL_ORDER_APP_PASSWORD:?MYSQL_ORDER_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_ORDER_MIGRATION_PASSWORD: ${MYSQL_ORDER_MIGRATION_PASSWORD:?MYSQL_ORDER_MIGRATION_PASSWORD must be set (min 20 chars)}
+      MYSQL_PAYMENT_APP_PASSWORD: ${MYSQL_PAYMENT_APP_PASSWORD:?MYSQL_PAYMENT_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_PAYMENT_MIGRATION_PASSWORD: ${MYSQL_PAYMENT_MIGRATION_PASSWORD:?MYSQL_PAYMENT_MIGRATION_PASSWORD must be set (min 20 chars)}
+      MYSQL_REVIEW_APP_PASSWORD: ${MYSQL_REVIEW_APP_PASSWORD:?MYSQL_REVIEW_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REVIEW_MIGRATION_PASSWORD: ${MYSQL_REVIEW_MIGRATION_PASSWORD:?MYSQL_REVIEW_MIGRATION_PASSWORD must be set (min 20 chars)}
+      MYSQL_SELLER_APP_PASSWORD: ${MYSQL_SELLER_APP_PASSWORD:?MYSQL_SELLER_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_SELLER_MIGRATION_PASSWORD: ${MYSQL_SELLER_MIGRATION_PASSWORD:?MYSQL_SELLER_MIGRATION_PASSWORD must be set (min 20 chars)}
     ports:
-      - "${MYSQL_PORT}:3306"
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./scripts/mysql-init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql
+      # creates the nine schemas and the 18 least-privilege accounts, on an EMPTY data directory only
+      - ./scripts/mysql/init-accounts.sh:/docker-entrypoint-initdb.d/01-init-accounts.sh:ro
+    # Healthy only when the REAL server (TCP, not the temporary socket-only init server) answers AND the
+    # initialization completed: all nine schemas and all 18 mp_* accounts exist. A data directory that was
+    # initialized before accounts existed therefore never becomes healthy (see README, "Moving an existing
+    # database"). Root's password stays in the container environment (MYSQL_PWD); nothing is printed.
+    healthcheck:
+      test: ["CMD-SHELL", "[ \"$$(MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysql -h127.0.0.1 -uroot -N -e \"SELECT (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name IN ('marketplace_auth','marketplace_cart','marketplace_catalog','marketplace_inventory','marketplace_notification','marketplace_order','marketplace_payment','marketplace_review','marketplace_seller'))=9 AND (SELECT COUNT(*) FROM mysql.user WHERE user IN ('mp_auth_app','mp_auth_migrate','mp_cart_app','mp_cart_migrate','mp_catalog_app','mp_catalog_migrate','mp_inventory_app','mp_inventory_migrate','mp_notification_app','mp_notification_migrate','mp_order_app','mp_order_migrate','mp_payment_app','mp_payment_migrate','mp_review_app','mp_review_migrate','mp_seller_app','mp_seller_migrate'))=18\" 2>/dev/null)\" = 1 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+      start_interval: 3s
 
   redis:
     image: redis:7
-    container_name: marketplace-redis
     restart: unless-stopped
+    # Measured ~12 MiB RSS. maxmemory turns runaway growth into rejected writes instead of an OOM kill.
+    mem_limit: ${REDIS_MEM_LIMIT:-128m}
+    command: ["redis-server", "--maxmemory", "96mb", "--maxmemory-policy", "noeviction"]
     ports:
-      - "${REDIS_PORT}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "[ \"$$(redis-cli ping)\" = PONG ]"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+      start_interval: 2s
 
+  # Kafka (KRaft, single node). Three listeners with different audiences:
+  #   INTERNAL   kafka:9092       containers on the Compose network (never localhost)
+  #   HOST       localhost:9092   host-run tools/apps; container port 9094,
+  #                               published on 127.0.0.1 only
+  #   CONTROLLER kafka:9093       KRaft quorum, internal only, never published
+  # All listeners are PLAINTEXT, so the broker must never be reachable from
+  # non-loopback addresses (hence the 127.0.0.1 publish below).
   kafka:
     image: apache/kafka:3.9.1
-    container_name: marketplace-kafka
+    # The image's default heap is -Xms1G -Xmx1G, larger than the container limit; the measured live set
+    # after young collections was about 160 MiB. A bounded heap keeps the broker well inside the limit.
+    mem_limit: ${KAFKA_MEM_LIMIT:-640m}
     ports:
-      - "9092:9092"
+      - "127.0.0.1:${KAFKA_HOST_PORT:-9092}:9094"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: INTERNAL://:9092,HOST://:9094,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,HOST://localhost:${KAFKA_HOST_PORT:-9092}
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # Topics are created only by kafka-init (or the applications' own NewTopic beans, same settings).
+      # A consumer or producer must never auto-create a topic with the broker default of 1 partition.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: "${KAFKA_HEAP_OPTS_BROKER:--Xms128m -Xmx384m}"
+    # Protocol-level readiness: a Kafka ApiVersions/metadata exchange must succeed (not just a TCP connect).
+    # Small heap so the probe JVM stays cheap; the INTERNAL listener is used, like real clients.
+    healthcheck:
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS='-Xms16m -Xmx64m' /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 20s
+      retries: 8
+      start_period: 40s
+      start_interval: 5s
+
+  # One-shot topic provisioning (idempotent, never alters existing topics, fails on incompatible ones).
+  # Applications that use Kafka wait for it with service_completed_successfully.
+  kafka-init:
+    image: apache/kafka:3.9.1
+    restart: "no"
+    mem_limit: ${KAFKA_INIT_MEM_LIMIT:-256m}
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # short-lived tool JVM: the image default heap (1 GiB) is not needed to create topics
+      KAFKA_HEAP_OPTS: "-Xms16m -Xmx128m"
+    volumes:
+      - ./scripts/kafka:/scripts:ro
+    entrypoint: ["/bin/bash", "/scripts/init-topics.sh"]
 
   order-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: order-service
-    container_name: marketplace-order-service
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       SERVER_PORT: 8080
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_order
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_order_app
+      MYSQL_PASSWORD: ${MYSQL_ORDER_APP_PASSWORD:?MYSQL_ORDER_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_order_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_ORDER_MIGRATION_PASSWORD:?MYSQL_ORDER_MIGRATION_PASSWORD must be set (min 20 chars)}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
       INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
@@ -62,27 +152,42 @@ services:
       SELLER_SERVICE_URL: http://seller-service:8086
       NOTIFICATION_SERVICE_URL: http://notification-service:8087
       PAYMENT_SERVICE_URL: http://payment-service:8082
+      AUTH_SERVICE_URL: http://auth-service:8083
     depends_on:
-      - mysql
-      - kafka
+      mysql:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8080/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
   inventory-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: inventory-service
-    container_name: marketplace-inventory-service
     restart: unless-stopped
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     environment:
       SERVER_PORT: 8081
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_inventory
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_inventory_app
+      MYSQL_PASSWORD: ${MYSQL_INVENTORY_APP_PASSWORD:?MYSQL_INVENTORY_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_inventory_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_INVENTORY_MIGRATION_PASSWORD:?MYSQL_INVENTORY_MIGRATION_PASSWORD must be set (min 20 chars)}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -91,134 +196,210 @@ services:
       INTERNAL_AUTH_KEY_CART_SERVICE: ${INTERNAL_AUTH_KEY_CART_SERVICE:?INTERNAL_AUTH_KEY_CART_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       INTERNAL_AUTH_KEY_CATALOG_SERVICE: ${INTERNAL_AUTH_KEY_CATALOG_SERVICE:?INTERNAL_AUTH_KEY_CATALOG_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
     depends_on:
-      - mysql
-      - redis
-      - kafka
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8081/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
   payment-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: payment-service
-    container_name: marketplace-payment-service
     restart: unless-stopped
     ports:
-      - "8082:8082"
+      - "127.0.0.1:8082:8082"
     environment:
       SERVER_PORT: 8082
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_payment
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_payment_app
+      MYSQL_PASSWORD: ${MYSQL_PAYMENT_APP_PASSWORD:?MYSQL_PAYMENT_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_payment_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_PAYMENT_MIGRATION_PASSWORD:?MYSQL_PAYMENT_MIGRATION_PASSWORD must be set (min 20 chars)}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
       INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
     depends_on:
-      - mysql
-      - kafka
+      mysql:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8082/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
   auth-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: auth-service
-    container_name: marketplace-auth-service
     restart: unless-stopped
     ports:
-      - "8083:8083"
+      - "127.0.0.1:8083:8083"
     environment:
       SERVER_PORT: 8083
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_auth
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_auth_app
+      MYSQL_PASSWORD: ${MYSQL_AUTH_APP_PASSWORD:?MYSQL_AUTH_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_auth_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_AUTH_MIGRATION_PASSWORD:?MYSQL_AUTH_MIGRATION_PASSWORD must be set (min 20 chars)}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
       INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       INTERNAL_AUTH_KEY_SELLER_SERVICE: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:?INTERNAL_AUTH_KEY_SELLER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
     depends_on:
-      - mysql
+      mysql:
+        condition: service_healthy
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8083/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
   catalog-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: catalog-service
-    container_name: marketplace-catalog-service
     restart: unless-stopped
     ports:
-      - "8084:8084"
+      - "127.0.0.1:8084:8084"
     environment:
       SERVER_PORT: 8084
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_catalog
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_catalog_app
+      MYSQL_PASSWORD: ${MYSQL_CATALOG_APP_PASSWORD:?MYSQL_CATALOG_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_catalog_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_CATALOG_MIGRATION_PASSWORD:?MYSQL_CATALOG_MIGRATION_PASSWORD must be set (min 20 chars)}
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
       INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_CATALOG_SERVICE:?INTERNAL_AUTH_KEY_CATALOG_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       INTERNAL_AUTH_KEY_CART_SERVICE: ${INTERNAL_AUTH_KEY_CART_SERVICE:?INTERNAL_AUTH_KEY_CART_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       INTERNAL_AUTH_KEY_REVIEW_SERVICE: ${INTERNAL_AUTH_KEY_REVIEW_SERVICE:?INTERNAL_AUTH_KEY_REVIEW_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       INTERNAL_AUTH_KEY_SELLER_SERVICE: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:?INTERNAL_AUTH_KEY_SELLER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
-      AWS_REGION: ${AWS_REGION}
+      AWS_REGION: ${AWS_REGION:-us-east-2}
       AWS_S3_BUCKET: ${AWS_S3_BUCKET}
       SELLER_SERVICE_URL: http://seller-service:8086
       INVENTORY_SERVICE_URL: http://inventory-service:8081
     depends_on:
-      - mysql
-      - redis
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8084/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
   cart-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: cart-service
-    container_name: marketplace-cart-service
     restart: unless-stopped
     ports:
-      - "8085:8085"
+      - "127.0.0.1:8085:8085"
     environment:
       SERVER_PORT: 8085
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_cart
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_cart_app
+      MYSQL_PASSWORD: ${MYSQL_CART_APP_PASSWORD:?MYSQL_CART_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_cart_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_CART_MIGRATION_PASSWORD:?MYSQL_CART_MIGRATION_PASSWORD must be set (min 20 chars)}
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
       INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_CART_SERVICE:?INTERNAL_AUTH_KEY_CART_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       CATALOG_SERVICE_URL: http://catalog-service:8084
       INVENTORY_SERVICE_URL: http://inventory-service:8081
     depends_on:
-      - mysql
-      - redis
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8085/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
   seller-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: seller-service
-    container_name: marketplace-seller-service
     restart: unless-stopped
     ports:
-      - "8086:8086"
+      - "127.0.0.1:8086:8086"
     environment:
       SERVER_PORT: 8086
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_seller
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_seller_app
+      MYSQL_PASSWORD: ${MYSQL_SELLER_APP_PASSWORD:?MYSQL_SELLER_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_seller_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_SELLER_MIGRATION_PASSWORD:?MYSQL_SELLER_MIGRATION_PASSWORD must be set (min 20 chars)}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
       INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_SELLER_SERVICE:?INTERNAL_AUTH_KEY_SELLER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
@@ -228,57 +409,95 @@ services:
       ORDER_SERVICE_URL: http://order-service:8080
       AUTH_SERVICE_URL: http://auth-service:8083
     depends_on:
-      - mysql
+      mysql:
+        condition: service_healthy
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8086/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
   notification-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: notification-service
-    container_name: marketplace-notification-service
     restart: unless-stopped
     ports:
-      - "8087:8087"
+      - "127.0.0.1:8087:8087"
     environment:
       SERVER_PORT: 8087
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_notification
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_notification_app
+      MYSQL_PASSWORD: ${MYSQL_NOTIFICATION_APP_PASSWORD:?MYSQL_NOTIFICATION_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_notification_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_NOTIFICATION_MIGRATION_PASSWORD:?MYSQL_NOTIFICATION_MIGRATION_PASSWORD must be set (min 20 chars)}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
       INTERNAL_AUTH_KEY_ORDER_SERVICE: ${INTERNAL_AUTH_KEY_ORDER_SERVICE:?INTERNAL_AUTH_KEY_ORDER_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
     depends_on:
-      - mysql
-      - kafka
+      mysql:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8087/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
   review-service:
+    <<: *app-resources
     build:
       context: .
       dockerfile: Dockerfile
       args:
         SERVICE_MODULE: review-service
-    container_name: marketplace-review-service
     restart: unless-stopped
     ports:
-      - "8088:8088"
+      - "127.0.0.1:8088:8088"
     environment:
       SERVER_PORT: 8088
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: marketplace_review
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set and non-empty}
+      MYSQL_USER: mp_review_app
+      MYSQL_PASSWORD: ${MYSQL_REVIEW_APP_PASSWORD:?MYSQL_REVIEW_APP_PASSWORD must be set (min 20 chars)}
+      MYSQL_REQUIRE_MIGRATION_ACCOUNT: "true"
+      MYSQL_MIGRATION_USER: mp_review_migrate
+      MYSQL_MIGRATION_PASSWORD: ${MYSQL_REVIEW_MIGRATION_PASSWORD:?MYSQL_REVIEW_MIGRATION_PASSWORD must be set (min 20 chars)}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set and non-empty (min 32 chars)}
       INTERNAL_AUTH_SIGNING_KEY: ${INTERNAL_AUTH_KEY_REVIEW_SERVICE:?INTERNAL_AUTH_KEY_REVIEW_SERVICE must be set (min 32 chars, distinct from JWT_SECRET)}
       CATALOG_SERVICE_URL: http://catalog-service:8084
       SELLER_SERVICE_URL: http://seller-service:8086
     depends_on:
-      - mysql
-      - kafka
+      mysql:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    # readiness = Spring readiness state + DB connectivity; liveness (/actuator/health/liveness) is
+    # process-only and never depends on other services. Compose does not restart on "unhealthy".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-m", "3", "http://localhost:8088/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
 
 volumes:
   mysql_data:

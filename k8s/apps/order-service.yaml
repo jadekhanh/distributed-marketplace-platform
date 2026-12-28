@@ -33,11 +33,22 @@ spec:
               value: "8080"
             - name: MYSQL_DATABASE
               value: marketplace_order
+            - name: MYSQL_USER
+              value: mp_order_app
             - name: MYSQL_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: marketplace-secrets
-                  key: MYSQL_PASSWORD
+                  key: MYSQL_ORDER_APP_PASSWORD
+            - name: MYSQL_REQUIRE_MIGRATION_ACCOUNT
+              value: "true"
+            - name: MYSQL_MIGRATION_USER
+              value: mp_order_migrate
+            - name: MYSQL_MIGRATION_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: marketplace-secrets
+                  key: MYSQL_ORDER_MIGRATION_PASSWORD
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -65,13 +76,14 @@ spec:
               port: 8080
             initialDelaySeconds: 90
             periodSeconds: 20
+          # PROPOSED (not deployed): memory sizes follow the local measurements in the README. No CPU limit:
+          # startup uses about three cores for ~10 s, then well under 0.1 core at idle.
           resources:
             requests:
-              memory: 512Mi
-              cpu: 200m
+              memory: 448Mi
+              cpu: 100m
             limits:
-              memory: 1Gi
-              cpu: "1"
+              memory: 640Mi
 ---
 apiVersion: v1
 kind: Service

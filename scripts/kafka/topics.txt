@@ -1,0 +1,17 @@
+# name partitions replication-factor
+# Single source of truth for Compose provisioning (scripts/kafka/init-topics.sh).
+# Must match KafkaTopics.ALL / PARTITIONS / REPLICATION_FACTOR in shared-kafka-events (enforced by a unit test).
+# marketplace-dlq must have >= the partitions of every other topic: failed records keep their source partition number.
+order-placed 3 1
+inventory-reserved 3 1
+inventory-reservation-failed 3 1
+payment-processed 3 1
+payment-failed 3 1
+order-confirmed 3 1
+order-shipped 3 1
+order-delivered 3 1
+order-cancelled 3 1
+product-updated 3 1
+review-added 3 1
+notification-created 3 1
+marketplace-dlq 3 1

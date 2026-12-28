@@ -1,0 +1,59 @@
+# Build-context allow/deny list for Dockerfile (context = repository root).
+# Goal: send only what Maven needs to build the executable JARs, and never
+# anything that could hold credentials.
+
+# --- version control and CI ---
+.git
+.gitignore
+.gitattributes
+.github
+
+# --- secrets and credentials (never in a build context) ---
+.env
+.env.*
+**/.env
+**/.env.*
+.aws
+**/.aws
+**/credentials
+**/credentials.json
+**/*.pem
+**/*.key
+**/*.p12
+**/*.jks
+**/*.keystore
+**/*.pfx
+**/id_rsa*
+**/id_ed25519*
+**/*secret*.yaml
+**/*secret*.yml
+**/*secret*.json
+**/*.tfvars
+
+# --- deployment descriptors and docs (not needed to compile) ---
+k8s
+docker-compose*.yml
+docker-compose*.yaml
+Dockerfile*
+.dockerignore
+scripts
+*.md
+
+# --- build output, tests, IDE and OS files ---
+**/target
+**/src/test
+**/*.log
+**/logs
+**/*.tmp
+**/*.swp
+**/*.class
+**/*.jar
+.vscode
+.idea
+**/*.iml
+**/.DS_Store
+**/.classpath
+**/.project
+**/.settings
+**/.factorypath
+hs_err_pid*

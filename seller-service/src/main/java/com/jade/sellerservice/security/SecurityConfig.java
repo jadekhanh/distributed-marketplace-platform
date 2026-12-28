@@ -53,7 +53,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // let the container's error dispatch render the original status (401/403/404) instead of re-authenticating it
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                        .requestMatchers("/health", "/actuator/health", "/actuator/info", "/graphql", "/graphiql")
+                        .requestMatchers("/health", "/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness", "/actuator/info", "/graphql", "/graphiql")
                         .permitAll()
                         .requestMatchers("/internal/**").access(InternalAuthorization.requireVerifiedService())
                         .anyRequest().authenticated())

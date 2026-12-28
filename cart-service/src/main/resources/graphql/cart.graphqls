@@ -7,8 +7,7 @@ type Cart {
 }
 
 type CartItem {
-    # null when the cart is served from the Redis cache: the cache snapshot stores only productId and quantity
-    id: ID
+    id: ID!
     cart: Cart!
     # id of the product in catalog-service
     productId: ID!

@@ -47,7 +47,7 @@ public class CartMutation {
      */
     @MutationMapping
     @PreAuthorize("isAuthenticated()")
-    public Cart removeFromCart(Long productId) {
+    public Cart removeFromCart(@Argument("id") Long productId) {
         return cartService.removeFromCart(productId);
     }
 

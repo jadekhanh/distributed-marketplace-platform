@@ -33,11 +33,22 @@ spec:
               value: "8088"
             - name: MYSQL_DATABASE
               value: marketplace_review
+            - name: MYSQL_USER
+              value: mp_review_app
             - name: MYSQL_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: marketplace-secrets
-                  key: MYSQL_PASSWORD
+                  key: MYSQL_REVIEW_APP_PASSWORD
+            - name: MYSQL_REQUIRE_MIGRATION_ACCOUNT
+              value: "true"
+            - name: MYSQL_MIGRATION_USER
+              value: mp_review_migrate
+            - name: MYSQL_MIGRATION_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: marketplace-secrets
+                  key: MYSQL_REVIEW_MIGRATION_PASSWORD
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -54,13 +65,14 @@ spec:
               port: 8088
             initialDelaySeconds: 45
             periodSeconds: 10
+          # PROPOSED (not deployed): memory sizes follow the local measurements in the README. No CPU limit:
+          # startup uses about three cores for ~10 s, then well under 0.1 core at idle.
           resources:
             requests:
-              memory: 512Mi
-              cpu: 200m
+              memory: 448Mi
+              cpu: 100m
             limits:
-              memory: 1Gi
-              cpu: "1"
+              memory: 640Mi
 ---
 apiVersion: v1
 kind: Service

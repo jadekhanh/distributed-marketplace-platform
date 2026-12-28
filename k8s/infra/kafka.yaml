@@ -39,11 +39,20 @@ spec:
               value: "1"
             - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
               value: "1"
+            # The image default heap is 1 GiB; the measured live set was about 160 MiB.
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xms128m -Xmx384m"
           readinessProbe:
             tcpSocket:
               port: 9092
             initialDelaySeconds: 30
             periodSeconds: 10
+          # PROPOSED (not deployed)
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 640Mi
 ---
 apiVersion: v1
 kind: Service
