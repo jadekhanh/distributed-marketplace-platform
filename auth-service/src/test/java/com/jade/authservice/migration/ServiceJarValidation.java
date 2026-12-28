@@ -518,10 +518,17 @@ class ServiceJarValidation {
         return o;
     }
 
+    /** Listening TCP sockets of the process, for the report only: lsof where macOS has it, ss on Linux. */
     private static String listeners(long pid) throws Exception {
-        Process p = new ProcessBuilder("/usr/sbin/lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", String.valueOf(pid)).start();
+        boolean lsof = java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/sbin/lsof"));
+        Process p = (lsof
+                ? new ProcessBuilder("/usr/sbin/lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", String.valueOf(pid))
+                : new ProcessBuilder("ss", "-H", "-ltnp")).start();
         String o = new String(p.getInputStream().readAllBytes());
         p.waitFor();
-        return o.lines().skip(1).map(l -> l.substring(l.indexOf("TCP"))).toList().toString();
+        return (lsof
+                ? o.lines().skip(1).map(l -> l.substring(l.indexOf("TCP")))
+                : o.lines().filter(l -> l.contains("pid=" + pid + ",")).map(l -> "TCP " + l.split("\\s+")[3] + " (LISTEN)"))
+                .toList().toString();
     }
 }
