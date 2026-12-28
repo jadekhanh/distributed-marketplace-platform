@@ -828,7 +828,7 @@ Current limitations:
 
 ### Continuous integration
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests to `main`, pushes to `main` and `deployment/aws-marketplace`, and on manual dispatch. It publishes and deploys nothing. **It has not yet run on GitHub.**
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests to `main`, pushes to `main` and `deployment/aws-marketplace`, and on manual dispatch. It publishes and deploys nothing.
 
 | Job | Runner | What it does | Docker |
 |---|---|---|---|
@@ -837,6 +837,15 @@ Current limitations:
 | Build, test and packaged JARs | `ubuntu-24.04-arm` | `mvn clean verify`, report summary, JAR contents, every JAR started against real MySQL, Redis and Kafka 3.9.1 | yes |
 | Kafka persistence | `ubuntu-24.04-arm` | recreates the production broker and checks data and offsets | yes |
 | **CI passed** | `ubuntu-24.04` | succeeds only if all four succeeded and published their evidence (`require_jobs.py`); this is the check to require | no |
+
+**First runs on GitHub** (push, `deployment/aws-marketplace`, 2026-12-28):
+
+| Commit | Run | Result |
+|---|---|---|
+| `9034228` | [52402668560](https://github.com/jadekhanh/distributed-marketplace-platform/actions/runs/52402668560) | failed: `mvn clean verify` passed, the packaged-JAR smoke called `/usr/sbin/lsof`, which Linux runners lack; **CI passed** failed as intended |
+| `85e5544` | [52404629958](https://github.com/jadekhanh/distributed-marketplace-platform/actions/runs/52404629958) | all five jobs passed |
+
+On `85e5544`, with no dependency cache: 484 tests (365 Surefire, 119 Failsafe), no failures, errors or skips, in all 11 modules (Maven also counts the parent POM, so its log says 12 projects); 9 executable JARs inspected and started; 8 Kafka persistence checks passed; secret scan clean. The build job took 8 min 56 s (of which `mvn clean verify` 5 min 25 s), Kafka persistence 1 min 27 s, static checks 11 s, secret scan 6 s. These runs do **not** include the staged checkout or recovery scenarios, and say nothing about AWS or production readiness.
 
 Kinds of test, and what runs them:
 

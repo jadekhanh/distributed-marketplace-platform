@@ -108,7 +108,7 @@ The MySQL container also needs the root password and all 18 account passwords. A
 - **Compose:** loopback-only ports, memory limits (apps 640 MB, MySQL 768 MB, Kafka 640 MB, Redis 128 MB), no CPU limits, no log rotation,
   `build:` sections, image tags not pinned by digest, secrets as environment variables.
 - **Kubernetes manifests:** present, never deployed; no Kafka volume, `latest` tags with `imagePullPolicy: Never`.
-- **GitHub Actions (Task 16, not yet run on GitHub):** full `mvn clean verify` and packaged-JAR smoke on ARM64 with Kafka 3.9.1,
+- **GitHub Actions (Task 16; [first green run](https://github.com/jadekhanh/distributed-marketplace-platform/actions/runs/52404629958) on `85e5544`):** full `mvn clean verify` and packaged-JAR smoke on ARM64 with Kafka 3.9.1,
   static, secret and Kafka persistence jobs, one aggregate check. No image builds or deployment.
 
 ## 3. Architecture options
@@ -405,7 +405,7 @@ timeout values under real load, and all nine services running together.
 | Task | Work | Depends on | Done when |
 |---|---|---|---|
 | 15 | **Pre-deployment fixes** (local): HTTP timeouts, Kafka volume, production Compose overlay, upload validation | — | done; see README |
-| 16 | **CI**: unit and integration tests, packaged-JAR smoke, static and secret checks on Kafka 3.9.1 | 15 | green on the deployment commit |
+| 16 | **CI**: unit and integration tests, packaged-JAR smoke, static and secret checks on Kafka 3.9.1 | 15 | done for `85e5544`; a release needs its own green run |
 | 17 | **AWS foundation**: budget, IAM, OIDC, ECR | owner approval | a workflow gets a role with no stored keys; other refs are refused |
 | 18 | **Image publishing** (section 10.1): build on ARM64, push, record a digest manifest per release | 16, 17 | nine digests recorded |
 | 19 | **S3 and secrets**: bucket, policies, parameters, image role | 17 | policy denies access outside `products/`; presigned reads work |
