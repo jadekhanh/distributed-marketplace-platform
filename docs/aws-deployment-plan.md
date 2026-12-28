@@ -377,7 +377,7 @@ Classes: **1** must fix before deployment, **2** must validate on AWS, **3** acc
 | 19 | Multiple instances of a service never verified | **4** | Run one replica each |
 | 20 | Single host, single broker, no backups | **3**; **4** for production | |
 | 21 | Shared JWT secret; symmetric service keys; secrets as environment variables | **3**; **4** to harden | |
-| 22 | CI did not run integration tests and used Kafka 3.7.0 | **1** until a GitHub run is green | Workflow written and checked locally (Task 16) |
+| 22 | CI did not run integration tests and used Kafka 3.7.0 | resolved | Green on GitHub for `85e5544` (run 52404629958); every release commit needs its own green run |
 
 ### 9.1 Task 15 evidence (development machine only, 2026-12-28)
 
