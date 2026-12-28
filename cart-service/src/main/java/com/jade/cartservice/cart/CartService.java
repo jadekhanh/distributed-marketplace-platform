@@ -4,6 +4,11 @@ import java.math.BigDecimal;
 import java.util.Objects;
 import java.util.Optional;
 
+import java.time.LocalDateTime;
+import java.util.function.Consumer;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.stereotype.Service;
 
 import com.jade.cartservice.client.CatalogServiceClient;
@@ -25,16 +30,20 @@ public class CartService {
     private final InventoryServiceClient inventoryServiceClient;
     private final CartCacheService cartCacheService;
     private final CartCacheSerializer cartCacheSerializer;
+    private final TransactionTemplate transactions;
 
     public CartService(CartRepository cartRepository, CurrentUserService currentUserService,
             CatalogServiceClient catalogServiceClient, InventoryServiceClient inventoryServiceClient,
-            CartCacheService cartCacheService, CartCacheSerializer cartCacheSerializer) {
+            CartCacheService cartCacheService, CartCacheSerializer cartCacheSerializer,
+            PlatformTransactionManager transactionManager) {
         this.cartRepository = cartRepository;
         this.currentUserService = currentUserService;
         this.catalogServiceClient = catalogServiceClient;
         this.inventoryServiceClient = inventoryServiceClient;
         this.cartCacheService = cartCacheService;
         this.cartCacheSerializer = cartCacheSerializer;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     /**
@@ -55,19 +64,46 @@ public class CartService {
             cartCacheService.removeCart(userId); // incompatible or foreign entry: drop it and reload
         }
 
+        String generation = cartCacheService.generation(userId); // before the database read
         Cart cart = cartRepository.findByUserId(userId).orElseGet(() -> cartRepository.save(new Cart(userId)));
-        cartCacheService.cacheCart(userId, cartCacheSerializer.serialize(cart));
+        cartCacheService.cacheCartIfCurrent(userId, cartCacheSerializer.serialize(cart), generation);
         return cart;
     }
 
     /**
-     * Write path: always starts from the persisted cart (never from a cache snapshot), so saving it
-     * updates the existing rows instead of re-inserting every item under a new id.
+     * Checkout reads MySQL, never the cache: the rows it returns decide what is later removed from the cart.
      */
-    private Cart loadCartForUpdate() {
+    public Cart getCartForCheckout() {
         Long userId = currentUserService.getCurrentUserId();
-        // findByUserId fetches the items with an entity graph, so the detached result is fully loaded
-        return cartRepository.findByUserId(userId).orElseGet(() -> cartRepository.save(new Cart(userId)));
+        return cartRepository.findByUserId(userId).orElseGet(() -> new Cart(userId));
+    }
+
+    /**
+     * Write path: applies a change to the persisted cart while holding its row lock, then evicts the cache. Remote
+     * calls belong before this, never inside it.
+     */
+    private Cart change(Consumer<Cart> change) {
+        Long userId = currentUserService.getCurrentUserId();
+        Cart saved = transactions.execute(status -> {
+            cartRepository.insertIfAbsent(userId, LocalDateTime.now());
+            Cart cart = cartRepository.findByUserIdForUpdate(userId).orElseThrow();
+            cart.getItems().size(); // load under the lock; the caller reads them after the transaction
+            change.accept(cart);
+            cart.updated();
+            return cartRepository.save(cart);
+        });
+        cartCacheService.removeCart(userId);
+        return saved;
+    }
+
+    /** Unlocked look at the current row, for validation before the change. */
+    private Optional<CartItem> currentItem(Long productId) {
+        return cartRepository.findByUserId(currentUserService.getCurrentUserId())
+                .flatMap(cart -> findItemByProductId(cart, productId));
+    }
+
+    private static ResourceNotFoundException notInCart(Long productId) {
+        return new ResourceNotFoundException("Product not found in cart with id: " + productId);
     }
 
     /**
@@ -89,7 +125,6 @@ public class CartService {
      * validation
      */
     public Cart addToCart(AddToCartRequest request) {
-        Cart cart = loadCartForUpdate();
         Long productId = Objects.requireNonNull(request.productId());
         validateProductExists(productId);
 
@@ -97,29 +132,18 @@ public class CartService {
             throw new ValidationException("Quantity must be at least 1");
         }
 
-        Optional<CartItem> cartItem = findItemByProductId(cart, productId);
-        int requestedQuantity = cartItem.map(item -> item.getQuantity() + request.quantity())
-                .orElse(request.quantity());
-
+        int requestedQuantity = currentItem(productId).map(CartItem::getQuantity).orElse(0) + request.quantity();
         inventoryServiceClient.validateAvailableStock(productId, requestedQuantity);
 
-        if (cartItem.isPresent()) {
-            cartItem.get().setQuantity(cartItem.get().getQuantity() + request.quantity());
-        } else {
-            cart.addItem(new CartItem(productId, request.quantity()));
-        }
-
-        cart.updated();
-        Cart savedCart = cartRepository.save(cart);
-        cartCacheService.removeCart(cart.getUserId());
-        return savedCart;
+        return change(cart -> findItemByProductId(cart, productId).ifPresentOrElse(
+                item -> item.setQuantity(item.getQuantity() + request.quantity()),
+                () -> cart.addItem(new CartItem(productId, request.quantity()))));
     }
 
     /**
      * Changes the quantity of an existing cart item after stock validation
      */
     public Cart updateCart(UpdateCartItemRequest request) {
-        Cart cart = loadCartForUpdate();
         Long productId = Objects.requireNonNull(request.productId());
         validateProductExists(productId);
 
@@ -127,45 +151,27 @@ public class CartService {
             throw new ValidationException("Quantity must be at least 1");
         }
 
-        CartItem cartItem = findItemByProductId(cart, productId).orElseThrow(
-                () -> new ResourceNotFoundException("Product not found in cart with id: " + productId));
-
+        currentItem(productId).orElseThrow(() -> notInCart(productId));
         inventoryServiceClient.validateAvailableStock(productId, request.quantity());
-        cartItem.setQuantity(request.quantity());
-        cart.updated();
 
-        Cart savedCart = cartRepository.save(cart);
-        cartCacheService.removeCart(cart.getUserId());
-        return savedCart;
+        return change(cart -> findItemByProductId(cart, productId)
+                .orElseThrow(() -> notInCart(productId))
+                .replaceQuantity(request.quantity()));
     }
 
     /**
      * Removes one product from the current user's cart
      */
     public Cart removeFromCart(Long productId) {
-        Cart cart = loadCartForUpdate();
-        CartItem cartItem = findItemByProductId(cart, productId)
-                .orElseThrow(() -> new ResourceNotFoundException("Product not found in cart with id: " + productId));
-
-        cart.removeItem(cartItem);
-        cart.updated();
-
-        Cart savedCart = cartRepository.save(cart);
-        cartCacheService.removeCart(cart.getUserId());
-        return savedCart;
+        return change(cart -> cart.removeItem(findItemByProductId(cart, productId)
+                .orElseThrow(() -> notInCart(productId))));
     }
 
     /**
      * Removes every item from the current user's cart
      */
     public Cart removeAllFromCart() {
-        Cart cart = loadCartForUpdate();
-        cart.clearCart();
-        cart.updated();
-
-        Cart savedCart = cartRepository.save(cart);
-        cartCacheService.removeCart(cart.getUserId());
-        return savedCart;
+        return change(Cart::clearCart);
     }
 
     /**

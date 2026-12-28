@@ -14,7 +14,13 @@ public record OrderPlacedEvent(
 
                 BigDecimal totalAmount,
 
-                List<OrderLineItemEvent> items
+                List<OrderLineItemEvent> items,
+
+                // null on events published before checkout recorded it: such an event must not change any cart
+                List<CheckoutCartLine> cartLines
 
 ) {
+        public OrderPlacedEvent(Long orderId, Long buyerId, BigDecimal totalAmount, List<OrderLineItemEvent> items) {
+                this(orderId, buyerId, totalAmount, items, null);
+        }
 }

@@ -1,0 +1,28 @@
+# Configuration for the in-process order-service context of the MySQL saga tests (--spring.config.name=order-saga-test).
+# Datasource, Kafka, JWT key and collaborator URLs are command-line arguments supplied by SagaHarness.
+spring:
+  application:
+    name: order-service
+  jpa:
+    open-in-view: false
+  kafka:
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    consumer:
+      group-id: order-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.jade.marketplace.shared.kafka.events"
+
+jwt:
+  expiration-ms: 3600000
+
+# Synthetic, test-only service-to-service keys (not real credentials)
+internal-auth:
+  service-name: order-service
+  signing-key: test-only-synthetic-internal-key-order-service-0123456789abcdef
+  callers:
+    seller-service: test-only-synthetic-internal-key-seller-service-0123456789abcdef

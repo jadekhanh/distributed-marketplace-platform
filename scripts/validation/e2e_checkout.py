@@ -18,6 +18,7 @@ Exit code 0 only if every MANDATORY step passed. Steps are reported as PASS, FAI
 (not executed because an earlier mandatory step failed). Resources are removed in a finally block.
 """
 import argparse, json, os, re, secrets, signal, subprocess, sys, time, uuid
+from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 HARNESS = os.path.join(REPO, "scripts", "validation", "validate-network.sh")
@@ -135,13 +136,18 @@ def gql(svc, query, variables=None, token=None, expect_errors=False):
     if token:
         cfg.append('header = "Authorization: Bearer %s"' % token)
     cfg.append('data-binary = "%s"' % esc(body))
+    started = time.time()
     p = sh(["docker", "exec", "-i", cname(svc), "curl", "-s", "-m", "120", "-w", "\n%{http_code}", "-K", "-"],
            input="\n".join(cfg) + "\n", timeout=150, check=False)
     raw, _, code = p.stdout.rpartition("\n")
     try:
         doc = json.loads(raw)
     except ValueError:
-        raise StepFail("%s: HTTP %s, non-JSON response" % (svc, code))
+        if code.strip() in ("", "000"):  # no response: where is each JVM stuck? (goes to the saved logs)
+            for s in sorted(C.running):
+                sh(["docker", "kill", "-s", "QUIT", cname(s)], check=False)
+        raise StepFail("%s: HTTP %s, non-JSON response (curl exit %s after %.1fs)"
+                       % (svc, code, p.returncode, time.time() - started))
     errs = doc.get("errors")
     if errs and not expect_errors:
         raise StepFail("%s: HTTP %s GraphQL errors: %s" % (svc, code, "; ".join(
@@ -207,8 +213,63 @@ def step(name, fn, mandatory=True, needs=()):
             C.failed_mandatory = True
 
 
+def host_and_cluster_state():
+    """Why was it slow? Host load and swap, container usage and health, consumer lag, order state."""
+    say("      [host] load=%.1f/%.1f/%.1f %s" % (*os.getloadavg(),
+        sh(["sysctl", "-n", "vm.swapusage"], check=False).stdout.strip()))
+    for line in sh(["docker", "stats", "--no-stream", "--format", "{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}"],
+                   timeout=60, check=False).stdout.splitlines():
+        if line.startswith(C.project):
+            say("      [stats] %s" % line[len(C.project) + 1:])
+    for s in ["mysql", "redis", "kafka"]:
+        say("      [infra] %s %s" % (s, sh(["docker", "inspect", "-f",
+            "{{.State.Status}} exit={{.State.ExitCode}} oomKilled={{.State.OOMKilled}} restarts={{.RestartCount}}",
+            cname(s)], check=False).stdout.strip() or "container not found"))
+    for s in sorted(C.running):
+        state = sh(["docker", "inspect", "-f", "{{.State.Status}} {{.State.Health.Status}} restarts={{.RestartCount}}",
+                    cname(s)], check=False).stdout.strip()
+        say("      [readiness] %s %s" % (s, state))
+    lag = sh(["docker", "exec", cname("kafka"), "/opt/kafka/bin/kafka-consumer-groups.sh", "--bootstrap-server",
+              "localhost:9092", "--describe", "--all-groups"], timeout=90, check=False).stdout
+    for line in lag.splitlines():
+        f = line.split()
+        if len(f) > 5 and f[5].isdigit() and int(f[5]) > 0:
+            say("      [lag] group=%s topic=%s partition=%s lag=%s" % (f[0], f[1], f[2], f[5]))
+    try:
+        for r in sql("marketplace_order", "SELECT id,status,created_at,UTC_TIMESTAMP() FROM orders ORDER BY id"):
+            say("      [order] id=%s status=%s created=%s now=%s" % tuple(r))
+    except StepFail:
+        pass
+    evidence = os.environ.get("E2E_EVIDENCE_DIR")
+    if evidence:  # full logs, secrets redacted, kept after the project is removed
+        os.makedirs(evidence, exist_ok=True)
+        for s in sorted(C.running) + ["kafka", "mysql"]:
+            p = sh(["docker", "logs", "--timestamps", cname(s)], check=False)
+            text = re.sub(r"(?i)(password|secret|token|authorization|signing-key)([=:]\s*)\S+", r"\1\2<redacted>",
+                          p.stdout + p.stderr)
+            with open(os.path.join(evidence, "%s-%s.log" % (C.project, s)), "w") as f:
+                f.write(text)
+        say("      [evidence] service logs saved to %s" % evidence)
+
+
 def diagnose():
     """On a failed step show the newest error lines of every running service (redacted, short)."""
+    try:
+        host_and_cluster_state()
+    except Exception as ex:  # diagnostics must never hide the original failure
+        say("      [diagnostics incomplete: %s]" % type(ex).__name__)
+    # event flow so far (identifiers and times only): where did the saga stop?
+    for db in ("marketplace_order", "marketplace_inventory", "marketplace_payment"):
+        try:
+            for r in sql(db, "SELECT dedup_key,status,attempts,TIME(created_at),TIME(published_at) FROM outbox_events ORDER BY id"):
+                say("      [%s outbox] %s %s attempts=%s created=%s published=%s" % (db[12:], *r))
+            for r in sql(db, "SELECT consumer_group,event_key,TIME(processed_at) FROM processed_kafka_events ORDER BY id"):
+                say("      [%s consumed] %s %s at %s" % (db[12:], *r))
+        except StepFail:
+            pass
+    for s in sorted(C.running):
+        for l in [l for l in sh(["docker", "logs", cname(s)], check=False).stdout.splitlines() if " WARN " in l and "Outbox" in l][-5:]:
+            say("      [%s] %s" % (s, l[:230]))
     for s in sorted(C.running):
         p = sh(["docker", "logs", "--tail", "400", cname(s)], check=False)
         lines = [l for l in (p.stdout + p.stderr).splitlines() if " INFO " not in l and re.search(r"\bERROR\b|Exception|Caused by", l)]
@@ -437,13 +498,17 @@ def run(args, deadline):
     def s_place():
         addr = {"recipientName": "Bella E2E", "street": "1 Synthetic Way", "city": "Testville", "state": "TS",
                 "postalCode": "00000", "country": "Testland", "phone": "000-000-0000", "saveAddress": False}
-        _, d = gql("order", "mutation($r:PlaceOrderRequest!){placeOrder(request:$r){id status totalAmount items{quantity unitPrice}}}",
-                   {"r": addr}, C.buyer_tok)
-        o = d["data"]["placeOrder"]
+        place = ("mutation($r:PlaceOrderRequest!,$k:String!){placeOrder(request:$r,idempotencyKey:$k)"
+                 "{id status totalAmount items{quantity unitPrice}}}")
+        C.place, C.addr, C.key = place, addr, str(uuid.uuid4())
+        with ThreadPoolExecutor(2) as pool:  # a double-clicked checkout button
+            answers = list(pool.map(lambda _: gql("order", place, {"r": addr, "k": C.key}, C.buyer_tok)[1], range(2)))
+        o = answers[0]["data"]["placeOrder"]
+        check(answers[1]["data"]["placeOrder"]["id"] == o["id"], "two simultaneous requests created two orders")
         check(abs(o["totalAmount"] - 50.0) < 1e-9 and len(o["items"]) == 1 and o["items"][0]["quantity"] == 2, "order contents wrong")
         C.order, C.t_placed = o["id"], time.time()
         C.status_seen = [o["status"]]
-        return "order=%s initial status=%s" % (o["id"], o["status"])
+        return "order=%s initial status=%s; two simultaneous requests with one key returned it" % (o["id"], o["status"])
     step("11 place the order", s_place, needs=["10b remove the item and add it back (removeFromCart mutation)", "9 cart read twice (database, then Redis) and compare"])
 
     def s_confirmed():
@@ -472,6 +537,9 @@ def run(args, deadline):
     step("15 buyer order history", s_history, needs=["12-14 reservation, simulated payment, order reaches CONFIRMED"])
 
     def s_cart_cleared():
+        # cart-service removes the ordered quantities when it consumes order-placed (after the order committed)
+        wait_until(lambda: gql("cart", "{getCart{items{id}}}", None, C.buyer_tok)[1]["data"]["getCart"]["items"] == [],
+                   60, 1.0, "cart to be cleared")
         _, d = gql("cart", "{getCart{items{id}}}", None, C.buyer_tok)
         check(d["data"]["getCart"]["items"] == [], "cart still has items")
         _, d = gql("cart", "{getCart{items{id}}}", None, C.buyer_tok)  # second read = cache hit
@@ -480,6 +548,17 @@ def run(args, deadline):
         check(n == "0", "cart_items rows remain")
         return "empty on DB read, Redis read and in MySQL"
     step("17 cart cleared after checkout", s_cart_cleared, needs=["11 place the order"])
+
+    def s_retry():
+        _, d = gql("order", C.place, {"r": C.addr, "k": C.key}, C.buyer_tok)  # the cart is empty by now
+        check(str(d["data"]["placeOrder"]["id"]) == str(C.order), "retry returned another order")
+        _, d = gql("order", C.place, {"r": dict(C.addr, street="2 Other Way"), "k": C.key}, C.buyer_tok,
+                   expect_errors=True)
+        check(d.get("errors"), "the key was accepted for a different request")
+        n = sql("marketplace_order", "SELECT COUNT(*) FROM orders")[0][0]
+        check(n == "1", "orders=%s after retries" % n)
+        return "same order after the cart was cleared; different request with the key rejected; 1 order"
+    step("17b checkout retry and key reuse", s_retry, needs=["17 cart cleared after checkout"])
 
     def s_negative_ownership():
         code, d = gql("order", "query($id:ID!){findById(id:$id){id}}", {"id": C.order}, C.buyer2_tok, expect_errors=True)
@@ -565,7 +644,7 @@ def run(args, deadline):
     say("-- stage 4: seller dashboard")
     bail()
     if staged:
-        ensure(up=["seller"], label="stage 4 ready")
+        ensure(up=["seller", "inventory"], down=["notification"], label="stage 4 ready")
     else:
         ensure(up=["seller"], label="stage 4 ready")
 
@@ -577,8 +656,10 @@ def run(args, deadline):
         check(str(s["orders"][0]["id"]) == str(C.order) and s["orders"][0]["status"] == "CONFIRMED", "dashboard order wrong")
         pr = [p for p in s["products"] if str(p["id"]) == str(C.product)]
         check(len(pr) == 1, "product missing from dashboard")
-        E["dash_product_quantity"] = pr[0]["quantity"]
-        return "orders=1 revenue=50.0 pending=1; dashboard product quantity=%s (catalog's own copy)" % pr[0]["quantity"]
+        check(pr[0]["quantity"] == 8, "dashboard shows stock %s, inventory has 8" % pr[0]["quantity"])
+        _, d = gql("catalog", "query($id:ID!){product(id:$id){quantity}}", {"id": C.product}, C.buyer_tok)
+        check(d["data"]["product"]["quantity"] == 8, "catalog shows stock %s" % d["data"]["product"]["quantity"])
+        return "orders=1 revenue=50.0 pending=1; dashboard and catalog quantity=8 (read from inventory)"
     step("19 seller dashboard", s_dashboard, needs=["12-14 reservation, simulated payment, order reaches CONFIRMED", "2 create seller profile (grants SELLER role) + re-login"])
 
     def s_negative_dashboard():
@@ -591,7 +672,7 @@ def run(args, deadline):
     say("-- stage 5: review (secondary)")
     bail()
     if staged:
-        ensure(up=["review", "notification"], down=["order"], label="stage 5 ready (order stopped)")
+        ensure(up=["review", "notification"], down=["order", "inventory"], label="stage 5 ready (order, inventory stopped)")
     else:
         ensure(up=["review", "notification"], label="stage 5 ready")
 

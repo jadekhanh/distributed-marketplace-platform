@@ -51,13 +51,14 @@ class OrderOwnershipTest {
 
     @BeforeEach
     void setUp() {
-        orderService = new OrderService(orderRepository, mock(CartServiceClient.class), userService, sellerClient,
+        orderService = new OrderService(mock(com.jade.marketplace.order.idempotency.CheckoutRequestRepository.class), orderRepository, mock(CartServiceClient.class), userService, sellerClient,
                 mock(ShippingAddressService.class), mock(NotificationServiceClient.class), producer,
                 mock(InventoryServiceClient.class));
         paymentService = new PaymentService(paymentClient, orderService);
         order = new Order(1L, new BigDecimal("10.00"));
         order.addItem(new OrderItem(30L, "Synthetic Plush", 5L, 1, new BigDecimal("10.00")));
         when(orderRepository.findById(100L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(order)); // status changes lock the row
         when(orderRepository.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
     }
 

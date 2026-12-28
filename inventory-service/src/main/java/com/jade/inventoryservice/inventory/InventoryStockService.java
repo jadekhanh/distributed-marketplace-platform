@@ -50,6 +50,18 @@ public class InventoryStockService {
     }
 
     /**
+     * Puts units of an already confirmed sale back into stock
+     */
+    @Transactional
+    public Inventory restock(@NonNull Long productId, Integer quantity) {
+        Inventory inventory = inventoryRepository.findByProductIdForUpdate(productId)
+                .orElseThrow(() -> new ResourceNotFoundException("Inventory not found for product id: " + productId));
+
+        inventory.restock(quantity);
+        return inventoryRepository.save(inventory);
+    }
+
+    /**
      * Returns reserved stock back to available stock when checkout fails or is
      * cancelled
      */

@@ -21,6 +21,7 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Propagation;
@@ -46,7 +47,7 @@ import com.jade.cartservice.security.CurrentUserService;
  * in production) and a REAL Redis 7 container owned by this class (loopback port, 128 MB cap, no host
  * mounts, stopped at JVM exit). Only the two HTTP collaborators and the identity lookup are doubles.
  */
-@DataJpaTest(properties = "spring.flyway.enabled=false")
+@DataJpaTest(properties = { "spring.flyway.enabled=false", "spring.test.database.replace=none" })
 @ActiveProfiles("test")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({ CartService.class, CartCacheService.class, CartCacheSerializer.class, RedisConfig.class,
@@ -95,6 +96,8 @@ class CartRedisCacheConsistencyIT {
     @MockitoBean CurrentUserService currentUser;
     @MockitoBean CatalogServiceClient catalog;
     @MockitoBean InventoryServiceClient inventory;
+
+    @MockitoSpyBean CartCacheSerializer serializer;
 
     @Autowired CartService service;
     @Autowired CartRepository carts;
@@ -236,5 +239,25 @@ class CartRedisCacheConsistencyIT {
         service.getCart();
         assertThatThrownBy(() -> service.updateCart(new UpdateCartItemRequest(7L, 0))).hasMessageContaining("at least 1");
         assertThatThrownBy(() -> service.updateCart(new UpdateCartItemRequest(999L, 1))).hasMessageContaining("not found in cart");
+    }
+
+    @Test
+    void readThatStartedBeforeAMutationCannotRefillTheCacheWithTheOldCart() {
+        service.addToCart(new AddToCartRequest(7L, 2));
+        // the reader has loaded the cart from the database; a mutation commits and evicts before it writes the cache
+        java.util.concurrent.atomic.AtomicBoolean mutated = new java.util.concurrent.atomic.AtomicBoolean();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            if (mutated.compareAndSet(false, true)) {
+                // another request: its own thread, so its own transaction
+                java.util.concurrent.CompletableFuture
+                        .runAsync(() -> service.updateCart(new UpdateCartItemRequest(7L, 5))).join();
+            }
+            return invocation.callRealMethod();
+        }).when(serializer).serialize(org.mockito.ArgumentMatchers.any());
+
+        service.getCart();
+
+        assertThat(mutated).isTrue();
+        assertThat(service.getCart().getItems()).extracting(CartItem::getQuantity).containsExactly(5);
     }
 }

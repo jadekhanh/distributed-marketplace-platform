@@ -74,7 +74,8 @@ class InternalEndpointSecurityTest {
         return Stream.of(
                 new Ep(HttpMethod.POST, "/internal/inventory/validate", "{\"productId\":1,\"quantity\":1}", Set.of("order-service", "cart-service"), null),
                 new Ep(HttpMethod.POST, "/internal/inventory", "{\"productId\":1,\"quantity\":5}", Set.of("catalog-service"), null),
-                new Ep(HttpMethod.PUT, "/internal/inventory/1", "{\"quantity\":5}", Set.of("catalog-service"), null)
+                new Ep(HttpMethod.PUT, "/internal/inventory/1", "{\"quantity\":5}", Set.of("catalog-service"), null),
+                new Ep(HttpMethod.POST, "/internal/inventory/availability", "{\"productIds\":[1]}", Set.of("catalog-service"), null)
         );
     }
 

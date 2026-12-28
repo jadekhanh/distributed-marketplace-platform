@@ -35,6 +35,9 @@ public class CartItem {
     @Column(nullable = false)
     private Integer quantity;
 
+    @Column(nullable = false)
+    private long revision;
+
     public CartItem() {
     }
 
@@ -72,5 +75,20 @@ public class CartItem {
 
     public void setQuantity(Integer quantity) {
         this.quantity = quantity;
+    }
+
+    public long getRevision() {
+        return revision;
+    }
+
+    /**
+     * The buyer states a new total for this row. A checkout taken before this no longer removes anything from it.
+     * Adding more units uses {@link #setQuantity} instead: the checked-out units are still in the row.
+     */
+    public void replaceQuantity(int newQuantity) {
+        if (quantity != newQuantity) {
+            quantity = newQuantity;
+            revision++;
+        }
     }
 }

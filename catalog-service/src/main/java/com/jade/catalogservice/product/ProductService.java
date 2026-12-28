@@ -8,6 +8,8 @@ import java.util.stream.Collectors;
 
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.jade.catalogservice.category.Category;
 import com.jade.catalogservice.category.CategoryRepository;
@@ -58,13 +60,14 @@ public class ProductService {
             return Objects.requireNonNull(productCacheSerializer.deserialize(cachedProductJson));
         }
 
+        String generation = productCacheService.generation(id); // before the database read
         Product product = productRepository.findByIdWithDetails(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found with id: " + id));
 
         ensureProductSellerIsActive(product);
 
         String productJson = Objects.requireNonNull(productCacheSerializer.serialize(product));
-        productCacheService.cacheProduct(id, productJson);
+        productCacheService.cacheProductIfCurrent(id, productJson, generation);
         return Objects.requireNonNull(product);
     }
 
@@ -219,9 +222,23 @@ public class ProductService {
         }
 
         Product savedProduct = productRepository.save(product);
-        productCacheService.removeProduct(savedProduct.getId());
+        evictAfterCommit(savedProduct.getId());
         productEventProducer.publishProductUpdated(savedProduct);
         return savedProduct;
+    }
+
+    /** Evicting before the commit would let a concurrent read cache the old row again. */
+    private void evictAfterCommit(Long productId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            productCacheService.removeProduct(productId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                productCacheService.removeProduct(productId);
+            }
+        });
     }
 
     /**
@@ -232,7 +249,7 @@ public class ProductService {
         Product product = findById(productId);
         validateCurrentUserIsProductOwner(product);
         productRepository.delete(product);
-        productCacheService.removeProduct(productId);
+        evictAfterCommit(productId);
         return true;
     }
 }

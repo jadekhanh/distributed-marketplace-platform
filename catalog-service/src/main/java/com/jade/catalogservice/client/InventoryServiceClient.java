@@ -1,5 +1,9 @@
 package com.jade.catalogservice.client;
 
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
 import org.springframework.beans.factory.annotation.Value;
 
 import com.jade.internalauth.InternalServiceTokens;
@@ -62,6 +66,20 @@ public class InventoryServiceClient {
     }
 
     /**
+     * Sellable units per product as inventory-service currently has them
+     */
+    public Map<Long, Integer> getSellableQuantities(List<Long> productIds) {
+        Availability response = webClient.post()
+                .uri("/internal/inventory/availability")
+                .headers(headers -> applyAuth(headers))
+                .bodyValue(new AvailabilityRequest(productIds))
+                .retrieve()
+                .bodyToMono(Availability.class)
+                .block(Duration.ofSeconds(3));
+        return response == null || response.quantities() == null ? Map.of() : response.quantities();
+    }
+
+    /**
      * Copies the Authorization header from the current request into the outbound
      * HTTP call
      */
@@ -72,6 +90,12 @@ public class InventoryServiceClient {
         if (authorization != null) {
             headers.set("Authorization", authorization);
         }
+    }
+
+    private record AvailabilityRequest(List<Long> productIds) {
+    }
+
+    private record Availability(Map<Long, Integer> quantities) {
     }
 
     // request body for creating inventory

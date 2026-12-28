@@ -41,11 +41,14 @@ public class InternalCartController {
     @GetMapping("/me")
     @PreAuthorize("hasAuthority('SERVICE_order-service')" + " and " + InternalAuthorization.END_USER)
     public CartResponse getMyCart() {
-        Cart cart = cartService.getCart();
+        Cart cart = cartService.getCartForCheckout();
         List<CartItemResponse> items = cart.getItems().stream()
                 .map(item -> this.toItemResponse(item))
                 .toList();
-        BigDecimal total = cartService.calculateCartTotal();
+        // from the same rows and prices as the items, so a concurrent cart change cannot make them disagree
+        BigDecimal total = items.stream()
+                .map(item -> item.unitPrice().multiply(BigDecimal.valueOf(item.quantity())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         return new CartResponse(items, total);
     }
 
@@ -72,6 +75,8 @@ public class InternalCartController {
                 product.name(),
                 item.getQuantity(),
                 product.price(),
-                product.sellerProfileId());
+                product.sellerProfileId(),
+                item.getId(),
+                item.getRevision());
     }
 }

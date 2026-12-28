@@ -43,6 +43,15 @@ public class InternalInventoryController {
     }
 
     /**
+     * Current sellable stock, the figure catalog-service shows to buyers and sellers
+     */
+    @PostMapping("/availability")
+    @PreAuthorize("hasAuthority('SERVICE_catalog-service')")
+    public AvailabilityResponse availability(@RequestBody AvailabilityRequest request) {
+        return new AvailabilityResponse(inventoryManagementService.sellableQuantities(request.productIds()));
+    }
+
+    /**
      * Creates initial inventory rows when catalog-service adds a new product
      */
     @PostMapping

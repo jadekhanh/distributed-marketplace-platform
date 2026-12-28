@@ -7,5 +7,7 @@ public record CartItemResponse(
         String productName,
         Integer quantity,
         BigDecimal unitPrice,
-        Long sellerProfileId) {
+        Long sellerProfileId,
+        Long cartItemId,
+        Long revision) {
 }

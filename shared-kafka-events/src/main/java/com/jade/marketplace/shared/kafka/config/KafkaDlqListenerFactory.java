@@ -1,5 +1,14 @@
 package com.jade.marketplace.shared.kafka.config;
 
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientException;
+
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
+import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.util.backoff.BackOff;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -80,8 +89,32 @@ public final class KafkaDlqListenerFactory {
 
                 DefaultErrorHandler errorHandler = new DefaultErrorHandler(recoverer,
                                 new FixedBackOff(RETRY_INTERVAL_MS, MAX_RETRIES));
+                // Infrastructure failures (database down, deadlock, lock timeout) say nothing about the event itself.
+                // Retry them for minutes with backoff, so a short outage does not dead-letter a valid checkout step.
+                errorHandler.setBackOffFunction((record, exception) -> isTransient(exception) ? transientBackOff() : null);
                 factory.setCommonErrorHandler(errorHandler);
                 return factory;
+        }
+
+        static boolean isTransient(Throwable failure) {
+                for (Throwable t = failure; t != null; t = t.getCause() == t ? null : t.getCause()) {
+                        if (t instanceof TransientDataAccessException || t instanceof RecoverableDataAccessException
+                                        || t instanceof DataAccessResourceFailureException
+                                        || t instanceof CannotCreateTransactionException
+                                        || t instanceof SQLTransientException || t instanceof SQLRecoverableException) {
+                                return true;
+                        }
+                }
+                return false;
+        }
+
+        /** 1 s doubling to 30 s, 20 retries (about eight minutes), then the dead-letter topic. */
+        private static BackOff transientBackOff() {
+                ExponentialBackOffWithMaxRetries backOff = new ExponentialBackOffWithMaxRetries(20);
+                backOff.setInitialInterval(1000L);
+                backOff.setMultiplier(2.0);
+                backOff.setMaxInterval(30_000L);
+                return backOff;
         }
 
         /**

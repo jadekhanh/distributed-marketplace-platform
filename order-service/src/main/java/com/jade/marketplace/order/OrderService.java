@@ -1,12 +1,17 @@
 package com.jade.marketplace.order;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.regex.Pattern;
 import java.util.List;
 import java.util.Objects;
 
 import org.springframework.data.domain.Sort;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.hibernate.Hibernate;
 
 import com.jade.marketplace.client.CartDto;
 import com.jade.marketplace.client.CartItemDto;
@@ -20,6 +25,10 @@ import com.jade.marketplace.exception.OrderProcessingException;
 import com.jade.marketplace.exception.ResourceNotFoundException;
 import com.jade.marketplace.exception.ValidationException;
 import com.jade.marketplace.kafka.producer.OrderEventProducer;
+import com.jade.marketplace.order.idempotency.CheckoutFingerprint;
+import com.jade.marketplace.order.idempotency.CheckoutRequest;
+import com.jade.marketplace.order.idempotency.CheckoutRequestRepository;
+import com.jade.marketplace.shared.kafka.events.CheckoutCartLine;
 import com.jade.marketplace.security.AuthenticatedUser;
 import com.jade.marketplace.shared.kafka.events.OrderCancelledEvent;
 import com.jade.marketplace.shared.kafka.events.OrderDeliveredEvent;
@@ -32,7 +41,7 @@ import com.jade.marketplace.shipping.ShippingAddressService;
 import com.jade.marketplace.user.Role;
 import com.jade.marketplace.user.UserService;
 
-import jakarta.transaction.Transactional;
+
 
 @Service
 public class OrderService {
@@ -45,7 +54,12 @@ public class OrderService {
     private final OrderEventProducer orderEventProducer;
     private final InventoryServiceClient inventoryServiceClient;
 
+    private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._:-]{8,128}");
+
+    private final CheckoutRequestRepository checkoutRequests;
+
     public OrderService(
+            CheckoutRequestRepository checkoutRequests,
             OrderRepository orderRepository,
             CartServiceClient cartServiceClient,
             UserService userService,
@@ -54,6 +68,7 @@ public class OrderService {
             NotificationServiceClient notificationServiceClient,
             OrderEventProducer orderEventProducer,
             InventoryServiceClient inventoryServiceClient) {
+        this.checkoutRequests = checkoutRequests;
         this.orderRepository = orderRepository;
         this.cartServiceClient = cartServiceClient;
         this.userService = userService;
@@ -76,17 +91,20 @@ public class OrderService {
      */
     public Order findByIdForCurrentUser(@NonNull Long id) {
         Order order = findById(id);
-        AuthenticatedUser user = userService.getCurrentUser();
-
-        if (user.getRoles().contains(Role.ADMIN)) {
-            return order;
-        }
-
-        if (!order.getBuyerId().equals(user.getId())) {
-            throw new ForbiddenException("You do not have permission to view order with id: " + id);
-        }
-
+        requireBuyerOrAdmin(order);
         return order;
+    }
+
+    private void requireBuyerOrAdmin(Order order) {
+        AuthenticatedUser user = userService.getCurrentUser();
+        if (!user.getRoles().contains(Role.ADMIN) && !order.getBuyerId().equals(user.getId())) {
+            throw new ForbiddenException("You do not have permission to view order with id: " + order.getId());
+        }
+    }
+
+    private Order lockOrder(@NonNull Long id) {
+        return orderRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Cannot find order by its id: " + id));
     }
 
     /**
@@ -100,15 +118,27 @@ public class OrderService {
         return orderRepository.findByBuyerIdOrderByCreatedAtDesc(user.getId());
     }
 
+    /** The order with what the API exposes loaded, for returning it outside the transaction. */
+    private static Order loaded(Order order) {
+        Hibernate.initialize(order.getItems());
+        Hibernate.initialize(order.getShippingAddress());
+        return order;
+    }
+
     /**
      * Publishes ORDER_PLACED to Kafka so inventory and payment can process checkout
      */
-    private void publishOrderPlacedEvent(Order order) {
+    private void publishOrderPlacedEvent(Order order, List<CartItemDto> checkedOut) {
         List<OrderLineItemEvent> items = order.getItems().stream()
                 .map(item -> new OrderLineItemEvent(item.getProductId(), item.getQuantity()))
                 .toList();
         OrderPlacedEvent event = new OrderPlacedEvent(
-                order.getId(), order.getBuyerId(), order.getTotalAmount(), items);
+                order.getId(), order.getBuyerId(), order.getTotalAmount(), items,
+                checkedOut.stream()
+                        .filter(item -> item.cartItemId() != null && item.revision() != null)
+                        .map(item -> new CheckoutCartLine(item.cartItemId(), item.productId(), item.revision(),
+                                item.quantity()))
+                        .toList());
         orderEventProducer.publishOrderPlaced(event);
     }
 
@@ -122,11 +152,28 @@ public class OrderService {
     }
 
     /**
-     * Creates an order from the buyer's cart and starts async checkout via Kafka
+     * Creates an order from the buyer's cart and starts async checkout via Kafka.
+     *
+     * <p>One order per (buyer, idempotency key). The claim on the key commits with the order, so a failed checkout
+     * leaves the key free, and a repeat of a committed one returns that order without reading the cart again.
      */
-    @Transactional
-    public Order placeOrder(PlaceOrderRequest request) {
+    // READ_COMMITTED: the waiter of a concurrent request must see the order the first one committed
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Order placeOrder(PlaceOrderRequest request, String idempotencyKey) {
+        if (idempotencyKey == null || !IDEMPOTENCY_KEY.matcher(idempotencyKey).matches()) {
+            throw new ValidationException("idempotencyKey must be 8-128 characters from A-Z a-z 0-9 . _ : -");
+        }
         AuthenticatedUser user = userService.getCurrentUser();
+        String fingerprint = CheckoutFingerprint.of(request);
+        checkoutRequests.claim(user.getId(), idempotencyKey, fingerprint, LocalDateTime.now());
+        CheckoutRequest attempt = checkoutRequests.findForUpdate(user.getId(), idempotencyKey).orElseThrow();
+        if (!attempt.getRequestFingerprint().equals(fingerprint)) {
+            throw new ValidationException("idempotencyKey was already used for a different checkout request");
+        }
+        if (attempt.getOrderId() != null) {
+            return loaded(findById(attempt.getOrderId()));
+        }
+
         CartDto cart = cartServiceClient.getMyCart();
 
         if (cart.items() == null || cart.items().isEmpty()) {
@@ -154,8 +201,10 @@ public class OrderService {
         }
 
         Order savedOrder = orderRepository.save(order);
-        publishOrderPlacedEvent(savedOrder);
-        cartServiceClient.clearMyCart();
+        // outbox insert, same transaction. cart-service removes the ordered quantities when it receives the event,
+        // so a failed checkout never touches the cart and anything added since this snapshot stays in it.
+        publishOrderPlacedEvent(savedOrder, cart.items());
+        attempt.complete(savedOrder.getId());
 
         return savedOrder;
     }
@@ -165,7 +214,8 @@ public class OrderService {
      */
     @Transactional
     public Order cancelOrder(@NonNull Long orderId) {
-        Order order = findByIdForCurrentUser(orderId);
+        Order order = lockOrder(orderId);
+        requireBuyerOrAdmin(order);
 
         if (!OrderStatusValidator.canCancel(order.getStatus())) {
             throw new ValidationException("Order cannot be cancelled in status: " + order.getStatus());
@@ -183,8 +233,9 @@ public class OrderService {
      */
     @Transactional
     public Order markOrderShipped(@NonNull Long orderId) {
-        Order order = findById(orderId);
-        validateSellerOwnsOrder(order);
+        SellerProfileDto seller = sellerServiceClient.getMySellerProfile(); // remote call before taking the row lock
+        Order order = lockOrder(orderId);
+        validateSellerOwnsOrder(order, seller);
         OrderStatusValidator.validateCanShip(order.getStatus());
 
         order.setStatus(OrderStatus.SHIPPED);
@@ -201,8 +252,9 @@ public class OrderService {
      */
     @Transactional
     public Order markOrderDelivered(@NonNull Long orderId) {
-        Order order = findById(orderId);
-        validateSellerOwnsOrder(order);
+        SellerProfileDto seller = sellerServiceClient.getMySellerProfile(); // remote call before taking the row lock
+        Order order = lockOrder(orderId);
+        validateSellerOwnsOrder(order, seller);
         OrderStatusValidator.validateCanDeliver(order.getStatus());
 
         order.setStatus(OrderStatus.DELIVERED);
@@ -217,9 +269,7 @@ public class OrderService {
     /**
      * Ensures the current seller owns at least one product in the order
      */
-    private void validateSellerOwnsOrder(Order order) {
-        SellerProfileDto sellerProfile = sellerServiceClient.getMySellerProfile();
-
+    private void validateSellerOwnsOrder(Order order, SellerProfileDto sellerProfile) {
         boolean ownsItem = order.getItems().stream()
                 .anyMatch(item -> item.getSellerProfileId().equals(sellerProfile.id()));
 

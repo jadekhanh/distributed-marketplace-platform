@@ -29,8 +29,8 @@ public class OrderMutation {
      */
     @MutationMapping
     @PreAuthorize("hasAnyRole('BUYER', 'SELLER')")
-    public Order placeOrder(@Argument @Valid PlaceOrderRequest request) {
-        return orderService.placeOrder(request);
+    public Order placeOrder(@Argument @Valid PlaceOrderRequest request, @Argument String idempotencyKey) {
+        return orderService.placeOrder(request, idempotencyKey);
     }
 
     /**

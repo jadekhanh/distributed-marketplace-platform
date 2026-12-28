@@ -308,20 +308,101 @@ sequenceDiagram
     participant P as payment-service
     participant N as notification-service
 
-    C->>O: GraphQL placeOrder
+    C->>O: GraphQL placeOrder (idempotencyKey)
     O->>Cart: GET /internal/carts/me
-    O->>O: Save order (PENDING)
-    O->>K: ORDER_PLACED
-    K->>I: reserve stock
-    I->>K: INVENTORY_RESERVED
-    K->>O: order → PROCESSING
-    K->>P: process payment
-    P->>K: PAYMENT_PROCESSED
+    O->>O: one transaction: order (PENDING) + outbox row
+    O-->>K: ORDER_PLACED (relay)
+    K->>Cart: take the checked-out units
+    K->>I: reserve all lines or none
+    I-->>K: INVENTORY_RESERVED (relay)
+    K->>O: PENDING → PROCESSING
+    K->>P: simulated charge
+    P-->>K: PAYMENT_PROCESSED (relay)
     K->>I: confirm stock
-    K->>O: order → CONFIRMED
+    K->>O: → CONFIRMED + outbox row
+    O-->>K: ORDER_CONFIRMED (relay)
     K->>N: notify buyer
-    O->>Cart: DELETE /internal/carts/me
 ```
+
+### Checkout consistency and recovery
+
+**Transaction boundaries.** Each step is one local MySQL transaction. There is no distributed transaction.
+
+| Step (owner) | Committed together | Published through the outbox |
+|---|---|---|
+| place order (order) | idempotency claim, order, items, address | `order-placed` |
+| reserve (inventory) | order state row, reservations, stock, consumer marker | `inventory-reserved` / `inventory-reservation-failed` |
+| charge (payment) | order state row, payment, consumer marker | `payment-processed` / `payment-failed` |
+| status change (order) | order row (locked), consumer marker | `order-confirmed` |
+| cancel (order) | order row (locked) | `order-cancelled` |
+| confirm / release / restock (inventory), refund (payment) | state row, reservations or payment, marker | none |
+| clear ordered items (cart) | cart row (locked), cart items, marker | none |
+
+**Outbox.** order-, inventory- and payment-service write events to `outbox_events` in the business transaction; a relay in each service publishes them with key = order id and header `eventId`, and marks a row `PUBLISHED` only after the broker acknowledges. A row is claimed by a compare-and-set update with a 90 s lease, so two relays do not send it concurrently and a dead relay's claim expires. Failures back off 1 s to 60 s; after 500 attempts (roughly 8 hours) the row is `FAILED` (see "Stuck orders and failed events"). Delivery is **at least once**: a crash between acknowledgement and marking publishes the same event again. Catalog, review and notification events are still sent directly.
+
+**Idempotency and ordering.** Consumers record `(consumer group, topic:orderId)` in the same transaction as their change, so a duplicate (even with a different event id) has no effect and a rollback removes the marker. A unique outbox `dedup_key` stops one operation enqueuing two events. Events on different topics arrive in any order, so inventory and payment lock a per-order state row and record cancellation as a tombstone, and order status only moves forward from `PENDING`/`PROCESSING`; `CANCELLED` never regresses.
+
+**Compensation** (payments are simulated; there is no provider):
+
+| Situation | Result |
+|---|---|
+| insufficient stock or no inventory record | nothing reserved, no charge, order `CANCELLED` |
+| declined charge (`payment.simulator.decline-above`, unset by default) | payment `FAILED`, stock released, order `CANCELLED` |
+| cancel before reservation or charge | a service that sees the cancellation first does nothing later (tombstone). Payment consumes the two events from different topics, so it can still charge a just-cancelled order and then refund it; no completed charge remains |
+| cancel while reserved / after confirmation | release / restock once; refund a completed payment once |
+| database or other infrastructure error | not treated as a decline or a stock failure; retried with backoff for about 8 minutes, then dead-lettered |
+
+**Stock.** inventory-service owns it. catalog-service shows `available - reserved` read from inventory on each request (`products.quantity` is only what the seller last listed, and is shown if inventory is unreachable).
+
+**Request idempotency: one order per checkout attempt.** This is separate from consumer idempotency above, which makes a *redelivered event* harmless; it cannot stop two *requests* from creating two orders.
+
+```graphql
+mutation($r: PlaceOrderRequest!, $k: String!) { placeOrder(request: $r, idempotencyKey: $k) { id status } }
+```
+
+**Breaking API change:** `idempotencyKey` is a required argument (8-128 characters from `A-Z a-z 0-9 . _ : -`). A client generates one per checkout attempt (a UUID) and repeats it when it retries.
+
+- Scope is the authenticated buyer; keys are case-sensitive. A primary key on `checkout_requests` enforces it.
+- The claim commits with the order. A failed checkout leaves the key free. A concurrent request with the same key waits for the first, then returns its order (or runs itself if the first failed). A request that waits longer than MySQL's lock wait timeout (50 s by default) gets an error and can be retried with the same key.
+- A repeat returns the existing order in its current state, including `CANCELLED`, without reading the cart, which is normally empty by then. No second event, address or charge results.
+- The fingerprint is a SHA-256 of the `placeOrder` request fields. The same key with different fields is rejected. The cart is not part of it, so reusing a key after changing only the cart returns the old order: use a new key for a new checkout.
+- Keys are never purged. Two *different* keys are two checkouts, even over the same cart contents.
+
+**Cart consistency.** Every cart change locks the buyer's cart row; stock and catalog calls happen before the lock. `order-placed` names the cart rows checkout read (`cartItemId`, `revision`, quantity), and cart-service takes units only from a row that is still the same:
+
+| After checkout read the cart, the buyer... | Effect of clearing |
+|---|---|
+| added a product, or more of an ordered one | only the checked-out units leave |
+| removed an ordered product and added it again | the new row is untouched |
+| set a new quantity with `updateCart` | the row is untouched: the buyer's value wins, ordered units included |
+| checked out the same rows again with another key | the units are taken once |
+
+An `order-placed` event without `cartLines` (all history from before this change) never changes a cart, whatever offsets the consumer group starts from. The cart is cleared asynchronously, so it can show ordered items for a moment. The rules err towards leaving an item in the cart: in the last two rows of the table the buyer may see units there that were ordered.
+
+#### Stuck orders and failed events
+
+| Situation | What happens automatically |
+|---|---|
+| an event cannot be published | retried with backoff; after 500 attempts `FAILED`, then one attempt every 15 min, 96 more times (about a day), then left `FAILED` |
+| `FAILED` rows, or events unpublished for 5 min | counted and logged each minute by the owning service (`Outbox backlog: ...`) |
+| a consumer keeps failing on infrastructure errors | retried for about 8 min, then dead-lettered; nothing replays it |
+| an order `PENDING`/`PROCESSING` for 15 min | logged each minute (`Order N stuck in ...`); never changed |
+| a payment result arrives late | applied: the order is confirmed or cancelled as usual; if it was cancelled meanwhile, the charge is refunded |
+
+Thresholds: `orders.stuck.threshold-ms`, `orders.stuck.scan-interval-ms`, `outbox.relay.max-attempts`, `outbox.relay.failed-retry-interval-ms`, `outbox.relay.failed-retries`, `outbox.relay.overdue-after-ms`. Orders are deliberately not cancelled or refunded on a timeout: with the payment outcome unknown and no reconciliation with a provider, either could be wrong.
+
+**Manual intervention.** Fix the cause, find the first step that did not happen, and replay the event that should have triggered it from the database of the service that published it (`order-placed`: order, `inventory-reserved`: inventory, `payment-processed`: payment). Consumers that already handled it ignore the repeat:
+
+```sql
+UPDATE outbox_events SET status='PENDING', attempts=0, next_attempt_at=UTC_TIMESTAMP(6), claimed_by=NULL, claimed_until=NULL
+WHERE dedup_key='order-placed:123';
+```
+
+#### Upgrading an existing deployment
+
+New migrations: order `V3`, `V4`; inventory `V3`; payment `V3`; cart `V3`. All only add tables, a column or an index, and run with the existing migration accounts. Upgrade cart-service before or together with order-service: an older cart-service returns no row identity, so a new order-service would leave carts uncleared. An older client that omits `idempotencyKey` is rejected. Orders already cancelled by the old code are not re-examined, so stock or charges the old defects left behind must be reconciled by hand.
+
+**Limitations.** No dead-letter replay or alerting beyond log lines. Published outbox rows, consumer markers and checkout keys are never purged. None of this is exactly-once delivery, complete fault tolerance or production readiness.
 
 ### Seller fulfillment flow
 
@@ -352,7 +433,7 @@ sequenceDiagram
     participant Cat as catalog Redis
     participant Cart as cart-service
 
-    C->>C: updateProduct → remove local cache
+    C->>C: updateProduct → remove cache after commit
     C->>K: PRODUCT_UPDATED
     K->>C: ProductUpdatedConsumer → remove product cache (other instances)
     K->>Cart: ProductUpdatedConsumer → clear carts containing product
@@ -671,12 +752,10 @@ Requires **Java 21** (`java -version`; on macOS, `JAVA_HOME=$(/usr/libexec/java_
 
 | Command | What runs | Docker needed |
 |---|---|---|
-| `mvn clean test` | All `*Test` classes (Surefire): 310 tests — authorization regression tests (internal-endpoint filter chain, GraphQL over HTTP, ownership, service-token unit tests, real HTTP between order-service and in-process inventory/payment), H2/MySQL isolation guard unit tests, GraphQL / Embedded Kafka / marketplace-flow integration tests (H2 + Embedded Kafka, in-process), per-service GraphQL contract tests (seller, review, cart, catalog), registration role tests, catalog repository fetch test, configuration tests | No |
-| `mvn clean verify` | Everything above (318 tests in total) **plus** the `*IT` classes (Failsafe): 8 tests in auth-service that apply the real Flyway migrations to a temporary MySQL 8.4 container and validate the JPA mappings with Hibernate `validate`; then packages the executable JARs | **Yes** |
+| `mvn clean test` | All `*Test` classes (Surefire): authorization, ownership, GraphQL contract, Embedded Kafka and marketplace-flow tests (H2, in-process), dead-letter recovery, configuration and isolation-guard tests | No |
+| `mvn clean verify` | The above **plus** the `*IT` classes (Failsafe): auth-service migration tests, cart-service Redis tests and cart/checkout race tests on MySQL 8.4, and order-service's checkout tests on MySQL 8.4 (order, inventory and payment with their real migrations and embedded Kafka: saga compensation, concurrency invariants, outbox relay, request idempotency, stuck-order replay, upgrade of populated databases); then packages the JARs | **Yes** |
 
-`mvn verify` fails (it does not skip) if Docker is unavailable or if no `*IT` class is found in auth-service. The first run pulls `mysql:8.4` and the Testcontainers reaper image.
-
-Naming convention: `*Test` = Surefire, no Docker, runs in `mvn test`; `*IT` = Failsafe, may need Docker, runs only in `mvn verify`. Only auth-service has Failsafe configured so far; add the plugin (see `auth-service/pom.xml`) to a module before adding `*IT` classes there.
+`mvn verify` fails (it does not skip) if Docker is unavailable. Naming convention: `*Test` = Surefire, no Docker; `*IT` = Failsafe, may need Docker. Failsafe is configured in auth-, cart- and order-service.
 
 Isolation guarantees (verified by the tests themselves):
 
@@ -686,8 +765,8 @@ Isolation guarantees (verified by the tests themselves):
 
 Current limitations:
 
-- Real-MySQL migration tests exist for auth-service only; the other services' migrations are not yet tested against MySQL.
-- No test starts a built executable JAR, and nothing exercises real Kafka, Redis or S3.
+- Real-MySQL tests cover the auth, order, inventory, payment and cart migrations; the other services' migrations are exercised only by the Compose runs.
+- Maven tests use embedded Kafka; a real broker is exercised only by the scripts under `scripts/validation/`. Nothing exercises S3.
 - Testcontainers is pinned to 1.21.4 in auth-service because the Spring Boot-managed 1.21.0 failed to connect to Docker Engine 29 on the development machine.
 - GitHub Actions still runs only `mvn clean test`.
 
@@ -757,7 +836,9 @@ Application services never depend on each other (order ↔ seller, cart ↔ cata
 
 Dead-letter records carry `kafka_dlt-*` headers (original topic, partition, offset, exception class and message). Parse errors do not copy the payload text into logs or headers. Nothing consumes `marketplace-dlq` yet and there is no replay tool.
 
-**Limitations:** no transactional outbox (events are still sent before the database commit); no DLQ alerting or replay; only readiness gates startup, so a dependency that fails later is not detected by Compose; the single Kafka broker keeps data in an anonymous volume; a migration that needs `DROP`/`RENAME` needs a manual grant (see Database accounts); all accounts allow any host (`'%'`) and rely on the Compose network and loopback port binding; the nine services together do not fit a 3.8 GiB Docker VM (see Resource measurements).
+A dead-letter record is per consumer group: one bad `order-placed` record yields one dead letter from each of its consumer groups (inventory, notification, cart), in the same partition number as the source.
+
+**Limitations:** no DLQ alerting or replay; only readiness gates startup, so a dependency that fails later is not detected by Compose; the single Kafka broker keeps data in an anonymous volume; a migration that needs `DROP`/`RENAME` needs a manual grant (see Database accounts); all accounts allow any host (`'%'`) and rely on the Compose network and loopback port binding; the nine services together do not fit a 3.8 GiB Docker VM (see Resource measurements).
 
 ### Build Docker images
 
@@ -786,11 +867,20 @@ python3 -I scripts/validation/e2e_checkout.py --mode all      # all nine at once
 
 Environment override for images: `E2E_IMAGE_OVERRIDES=VAL_IMG_CART=my-cart:tag` (comma separated, any `VAL_IMG_<SERVICE>`).
 
-**Workflow (verified):** register seller -> `createSellerProfile` (seller-service asks auth-service to grant `SELLER`; a new login is required because roles live in the JWT) -> `createCategory` (seller or admin) -> `createProduct` (catalog-service resolves the seller profile and creates the inventory row; the API requires at least one image URL string, no upload happens) -> buyer registers, reads the product, `addToCart` x2, reads the cart twice (MySQL, then Redis), `placeOrder` -> asynchronous `order-placed` -> inventory reservation -> simulated payment (always COMPLETED unless an exception occurs, there is no provider) -> `order-confirmed` -> order CONFIRMED. The harness then checks MySQL (one order, one item, quantity 2 at 25.00, total 50.00, one reservation of 2, available stock 8, one COMPLETED payment), the idempotency tables, one Kafka record per topic for the order read with isolated observer groups, an empty DLQ, the cleared cart, the buyer's three notifications (ORDER_PLACED, PAYMENT_PROCESSED, ORDER_CONFIRMED), the seller dashboard (1 order, revenue 50.0, 1 pending fulfilment), a review with its `review-added` event and the seller's notification, and three denial cases (another buyer reading the order, a buyer opening the seller dashboard, another buyer editing the review).
+**Workflow (verified):** register seller -> `createSellerProfile` (seller-service asks auth-service to grant `SELLER`; a new login is required because roles live in the JWT) -> `createCategory` (seller or admin) -> `createProduct` (catalog-service resolves the seller profile and creates the inventory row; the API requires at least one image URL string, no upload happens) -> buyer registers, reads the product, `addToCart` x2, reads the cart twice (MySQL, then Redis), `placeOrder` (two simultaneous requests with one key give one order; a retry after the cart is cleared returns it) -> asynchronous `order-placed` -> inventory reservation -> simulated payment (approved unless the simulator limit is set; the validation project sets it to 100.00) -> `order-confirmed` -> order CONFIRMED. The harness then checks MySQL (one order, one item, quantity 2 at 25.00, total 50.00, one reservation of 2, available stock 8, one COMPLETED payment), the idempotency tables, one Kafka record per topic for the order read with isolated observer groups, an empty DLQ, the cart cleared by the `order-placed` consumer, stock 8 shown by both catalog and the seller dashboard, the buyer's three notifications (ORDER_PLACED, PAYMENT_PROCESSED, ORDER_CONFIRMED), the seller dashboard (1 order, revenue 50.0, 1 pending fulfilment), a review with its `review-added` event and the seller's notification, and three denial cases (another buyer reading the order, a buyer opening the seller dashboard, another buyer editing the review).
 
 **Runtime dependencies discovered:** `catalog-service` calls `seller-service` on every product read, so seller-service must stay up while buyers browse, add to cart or check out; cart and order read products through catalog-service; order-service needs only cart and inventory synchronously (auth-service only for resolving the `buyer` field); notification-service can start late because its consumers read from the earliest offset.
 
-**Local result (Apple M1, Docker VM 3.83 GiB, host under memory pressure):** all 24 steps passed in the staged mode (about 7-13 minutes; the host's load made individual service starts range from 10 s to over 100 s). Container memory observed at stage boundaries peaked at about 2.5 GiB with ten containers. Starting **all nine services at once** was attempted and did not complete: the ninth JVM needed more than 300 s to start while the other eight ran, so the full simultaneous stack is not verified on this machine; use a larger VM or CI runner for `--mode all`. The test checks one successful order and does not prove exactly-once delivery, concurrency safety, failure recovery or payment-failure paths (planned for the next stage). The catalog's own `quantity` still shows 10 after the purchase (inventory shows 8); the seller dashboard reads the catalog copy.
+**Local result (Apple M1, Docker VM 3.83 GiB, host under memory pressure):** 24/24 steps passed in staged mode (about 13 minutes); an earlier run on the same images timed out waiting for `CONFIRMED` (cause not established). Container memory at stage boundaries peaked at about 2.7 GiB. Starting **all nine services at once** has not completed on this machine; use a larger VM or CI runner for `--mode all`. The test checks one successful order.
+
+Failure and recovery paths have their own scripts, same isolation:
+
+```bash
+python3 -I scripts/validation/e2e_recovery.py   # broker outage, killed publisher, service down + cancel, decline, refund, duplicate, missing stock
+python3 -I scripts/validation/dlq_probe.py      # accounts for every dead letter per consumer group
+```
+
+Results and what remains unverified: [docs/checkout-correctness-evidence.md](docs/checkout-correctness-evidence.md).
 
 ### Resource measurements and capacity planning
 

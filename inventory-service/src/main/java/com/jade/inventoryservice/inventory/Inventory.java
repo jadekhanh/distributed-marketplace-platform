@@ -71,6 +71,12 @@ public class Inventory {
         this.updatedAt = LocalDateTime.now();
     }
 
+    /** Returns units of a confirmed sale to stock after the order is cancelled. */
+    public void restock(Integer quantity) {
+        this.availableQuantity += quantity;
+        this.updatedAt = LocalDateTime.now();
+    }
+
     public void setProductId(Long productId) {
         this.productId = productId;
     }

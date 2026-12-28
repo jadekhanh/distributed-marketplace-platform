@@ -3,6 +3,7 @@ package com.jade.catalogservice.product;
 import java.util.List;
 
 import org.springframework.graphql.data.method.annotation.Argument;
+import org.springframework.graphql.data.method.annotation.BatchMapping;
 import org.springframework.graphql.data.method.annotation.QueryMapping;
 import org.springframework.stereotype.Controller;
 
@@ -13,12 +14,14 @@ import org.springframework.stereotype.Controller;
 public class ProductQuery {
 
     private final ProductService productService;
+    private final StockReader stockReader;
 
     /**
      * Constructor
      */
-    public ProductQuery(ProductService productService) {
+    public ProductQuery(ProductService productService, StockReader stockReader) {
         this.productService = productService;
+        this.stockReader = stockReader;
     }
 
     /**
@@ -60,5 +63,12 @@ public class ProductQuery {
     public List<Product> searchProducts(@Argument String keyword) {
         return productService.searchProducts(keyword);
     }
-    
+
+    /**
+     * Resolves Product.quantity for queries and mutations from inventory-service, one call per request
+     */
+    @BatchMapping(typeName = "Product", field = "quantity")
+    public List<Integer> quantity(List<Product> products) {
+        return stockReader.sellableQuantities(products);
+    }
 }

@@ -1,5 +1,5 @@
 # Override used ONLY by scripts/validation/validate-network.sh.
-# Reuses locally built images (default task11-*; override per service with VAL_IMG_<SVC> in the env file) (never builds or pulls), drops all
+# Reuses locally built images (default task13b-*; override per service with VAL_IMG_<SVC> in the env file) (never builds or pulls), drops all
 # host port publication and tags every resource as owned by the validation run.
 x-owned: &owned
   restart: "no"
@@ -21,46 +21,49 @@ services:
     ports: !reset []
   order-service:
     <<: *owned
-    image: ${VAL_IMG_ORDER:-task11-order-service:t11}
+    image: ${VAL_IMG_ORDER:-task13b-order-service:t13b}
     build: !reset null
     ports: !reset []
   inventory-service:
     <<: *owned
-    image: ${VAL_IMG_INVENTORY:-task11-inventory-service:t11}
+    image: ${VAL_IMG_INVENTORY:-task13b-inventory-service:t13b}
     build: !reset null
     ports: !reset []
   payment-service:
     <<: *owned
-    image: ${VAL_IMG_PAYMENT:-task11-payment-service:t11}
+    image: ${VAL_IMG_PAYMENT:-task13b-payment-service:t13b}
+    environment:
+      # validation only: lets the recovery script provoke a declined payment (orders above 100.00)
+      PAYMENT_SIMULATOR_DECLINE_ABOVE: "100"
     build: !reset null
     ports: !reset []
   auth-service:
     <<: *owned
-    image: ${VAL_IMG_AUTH:-task11-auth-service:t11}
+    image: ${VAL_IMG_AUTH:-task13b-auth-service:t13b}
     build: !reset null
     ports: !reset []
   catalog-service:
     <<: *owned
-    image: ${VAL_IMG_CATALOG:-task11-catalog-service:t11}
+    image: ${VAL_IMG_CATALOG:-task13b-catalog-service:t13b}
     build: !reset null
     ports: !reset []
   cart-service:
     <<: *owned
-    image: ${VAL_IMG_CART:-task11-cart-service:t11}
+    image: ${VAL_IMG_CART:-task13b-cart-service:t13b}
     build: !reset null
     ports: !reset []
   seller-service:
     <<: *owned
-    image: ${VAL_IMG_SELLER:-task11-seller-service:t11}
+    image: ${VAL_IMG_SELLER:-task13b-seller-service:t13b}
     build: !reset null
     ports: !reset []
   notification-service:
     <<: *owned
-    image: ${VAL_IMG_NOTIFICATION:-task11-notification-service:t11}
+    image: ${VAL_IMG_NOTIFICATION:-task13b-notification-service:t13b}
     build: !reset null
     ports: !reset []
   review-service:
     <<: *owned
-    image: ${VAL_IMG_REVIEW:-task11-review-service:t11}
+    image: ${VAL_IMG_REVIEW:-task13b-review-service:t13b}
     build: !reset null
     ports: !reset []

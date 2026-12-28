@@ -14,6 +14,11 @@
     <artifactId>order-service</artifactId>
     <name>order-service</name>
 
+    <properties>
+        <!-- same override as auth-service and cart-service -->
+        <testcontainers.version>1.21.4</testcontainers.version>
+    </properties>
+
     <dependencies>
 
         <dependency>
@@ -154,6 +159,12 @@
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
+        <!-- Real MySQL 8.4 for the checkout saga and concurrency tests (*IT, failsafe) -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
 
     </dependencies>
 
@@ -165,6 +176,24 @@
                 <configuration>
                     <classifier>exec</classifier>
                 </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <includes>
+                        <include>**/*IT.java</include>
+                    </includes>
+                    <failIfNoTests>true</failIfNoTests>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

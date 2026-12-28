@@ -1,6 +1,6 @@
 package com.jade.marketplace.kafka.producer;
 
-import org.springframework.kafka.core.KafkaTemplate;
+import com.jade.marketplace.shared.kafka.outbox.OutboxStore;
 import org.springframework.stereotype.Component;
 
 import com.jade.marketplace.shared.kafka.KafkaTopics;
@@ -16,56 +16,36 @@ import com.jade.marketplace.shared.kafka.events.OrderShippedEvent;
  * Note:
  * Kafka producer publishes events to Kafka topics and sends messages into Kafka
  */
+/**
+ * Records checkout events in the transactional outbox. Call inside the transaction that changes the business state;
+ * the event is published after that transaction commits.
+ */
 @Component
 public class OrderEventProducer {
 
-    /**
-     * A template to send message
-     * String = message key
-     * Object = event types
-     */
-    private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final OutboxStore outbox;
 
-    /**
-     * Constructor
-     */
-    public OrderEventProducer(KafkaTemplate<String, Object> kafkaTemplate) {
-        this.kafkaTemplate = kafkaTemplate;
+    public OrderEventProducer(OutboxStore outbox) {
+        this.outbox = outbox;
     }
 
-    /**
-     * Publishes an order-placed event
-     */
     public void publishOrderPlaced(OrderPlacedEvent event) {
-        kafkaTemplate.send(KafkaTopics.ORDER_PLACED, event);
+        outbox.append(KafkaTopics.ORDER_PLACED, event.orderId(), event);
     }
 
-    /**
-     * Publishes an order-cancelled event
-     */
     public void publishOrderCancelled(OrderCancelledEvent event) {
-        kafkaTemplate.send(KafkaTopics.ORDER_CANCELLED, event);
+        outbox.append(KafkaTopics.ORDER_CANCELLED, event.orderId(), event);
     }
 
-    /**
-     * Publishes an order-confirmed event
-     */
     public void publishOrderConfirmed(OrderConfirmedEvent event) {
-        kafkaTemplate.send(KafkaTopics.ORDER_CONFIRMED, event);
+        outbox.append(KafkaTopics.ORDER_CONFIRMED, event.orderId(), event);
     }
 
-    /**
-     * Publishes an order-shipped event
-     */
     public void publishOrderShipped(OrderShippedEvent event) {
-        kafkaTemplate.send(KafkaTopics.ORDER_SHIPPED, event);
+        outbox.append(KafkaTopics.ORDER_SHIPPED, event.orderId(), event);
     }
 
-    /**
-     * Publishes an order-delivered event
-     */
     public void publishOrderDelivered(OrderDeliveredEvent event) {
-        kafkaTemplate.send(KafkaTopics.ORDER_DELIVERED, event);
+        outbox.append(KafkaTopics.ORDER_DELIVERED, event.orderId(), event);
     }
-
 }

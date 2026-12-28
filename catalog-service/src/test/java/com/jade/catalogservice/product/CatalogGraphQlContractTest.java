@@ -18,11 +18,13 @@ import com.jade.catalogservice.category.CategoryService;
 
 /** Real schema + real resolvers, services as test doubles, synthetic data only. */
 @GraphQlTest({ ProductQuery.class, CategoryQuery.class })
+@org.springframework.context.annotation.Import(StockReader.class)
 class CatalogGraphQlContractTest {
 
     @Autowired GraphQlTester graphQl;
     @MockitoBean ProductService productService;
     @MockitoBean CategoryService categoryService;
+    @MockitoBean com.jade.catalogservice.client.InventoryServiceClient inventoryServiceClient;
 
     @Test
     void productExposesSellerIdCategoryAndImages() {
@@ -49,5 +51,17 @@ class CatalogGraphQlContractTest {
                 .path("productsBySeller[0].category.name").entity(String.class).isEqualTo("Plushies")
                 .path("productsBySeller[0].images[0].url").entity(String.class).isEqualTo("https://example.test/a.png")
                 .path("productsBySeller[0].images[0].product.id").entity(String.class).isEqualTo("10");
+    }
+
+    @Test
+    void quantityIsInventorysSellableStockNotTheListedFigure() {
+        Product product = new Product(3L, "Stocked", "synthetic", new Category("c", "d"), new java.math.BigDecimal("1.00"), 10);
+        product.setId(5L);
+        org.mockito.Mockito.when(productService.findById(5L)).thenReturn(product);
+        org.mockito.Mockito.when(inventoryServiceClient.getSellableQuantities(java.util.List.of(5L)))
+                .thenReturn(java.util.Map.of(5L, 8));
+
+        graphQl.document("{ product(id: 5) { quantity } }").execute()
+                .path("product.quantity").entity(Integer.class).isEqualTo(8);
     }
 }

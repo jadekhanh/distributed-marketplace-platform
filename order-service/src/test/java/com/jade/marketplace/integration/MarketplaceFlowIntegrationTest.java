@@ -46,7 +46,7 @@ import com.jade.marketplace.security.JwtService;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureHttpGraphQlTester
 @EmbeddedKafka(partitions = 1)
-@IsolatedOrderTest(properties = "spring.datasource.url=jdbc:h2:mem:flow_order_it")
+@IsolatedOrderTest(properties = "spring.datasource.url=jdbc:h2:mem:flow_order_it;MODE=MySQL")
 @DirtiesContext(classMode = ClassMode.AFTER_CLASS)
 public class MarketplaceFlowIntegrationTest {
 
@@ -152,7 +152,7 @@ public class MarketplaceFlowIntegrationTest {
         // GraphQL mutation that places an order from the mocked cart
         String placeOrderMutation = """
                 mutation {
-                    placeOrder(request: {
+                    placeOrder(idempotencyKey: "marketplace-flow-1", request: {
                         recipientName: "Jelly Cat Tran",
                         street: "123 Plushie Lane",
                         city: "San Francisco",

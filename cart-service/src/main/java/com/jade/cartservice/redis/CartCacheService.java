@@ -1,11 +1,14 @@
 package com.jade.cartservice.redis;
 
 import java.time.Duration;
+import java.util.List;
 
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 
 import io.micrometer.common.lang.NonNull;
+
 
 /**
  * Handles Redis caching for cart-related data
@@ -33,6 +36,17 @@ public class CartCacheService {
     private static final Duration CART_CACHE_TTL = Duration.ofMinutes(30);
     // Spring helper class talking to Redis 
     private final RedisTemplate<String, String> redisTemplate;
+
+    // Every invalidation bumps a per-entry generation. A reader notes it before loading from the database and may
+    // only fill the cache if it is unchanged, so a read that overlapped a write cannot put the old value back.
+    private static final Duration GENERATION_TTL = Duration.ofHours(1);
+    private static final RedisScript<Long> PUT_IF_CURRENT = RedisScript.of(
+            "if (redis.call('get', KEYS[2]) or '0') == ARGV[1] then "
+                    + "redis.call('set', KEYS[1], ARGV[2], 'PX', ARGV[3]) return 1 end return 0",
+            Long.class);
+    private static final RedisScript<Long> INVALIDATE = RedisScript.of(
+            "redis.call('incr', KEYS[2]) redis.call('pexpire', KEYS[2], ARGV[1]) return redis.call('del', KEYS[1])",
+            Long.class);
 
     /**
      * Constructor
@@ -67,11 +81,22 @@ public class CartCacheService {
      * Remove cart from Redis cache when cart is updated or deleted
      */
     public void removeCart(Long cartId) {
-        // build cart key
-        String key = CART_KEY_PREFIX + cartId;
+        redisTemplate.execute(INVALIDATE, keys(cartId), String.valueOf(GENERATION_TTL.toMillis()));
+    }
 
-        // remove cached cart JSON from Redis
-        redisTemplate.delete(key);
+    /** Read before loading from the database, then pass to {@link #cacheCartIfCurrent}. */
+    public String generation(Long cartId) {
+        String generation = redisTemplate.opsForValue().get(keys(cartId).get(1));
+        return generation == null ? "0" : generation;
+    }
+
+    /** Stores the value unless the entry was invalidated since {@code generation} was read. */
+    public void cacheCartIfCurrent(Long cartId, String json, String generation) {
+        redisTemplate.execute(PUT_IF_CURRENT, keys(cartId), generation, json, String.valueOf(CART_CACHE_TTL.toMillis()));
+    }
+
+    private static List<String> keys(Long cartId) {
+        return List.of(CART_KEY_PREFIX + cartId, CART_KEY_PREFIX + cartId + ":generation");
     }
 
 }

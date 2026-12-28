@@ -54,6 +54,6 @@ public class InventoryConsumer {
     public void handleOrderCancelled(OrderCancelledEvent event) {
         idempotencyService.runOnce(GROUP_ORDER_CANCELLED,
                 KafkaEventKeys.orderEvent(KafkaTopics.ORDER_CANCELLED, event.orderId()),
-                () -> inventoryFulfillmentService.releaseInventoryForOrder(event.orderId()));
+                () -> inventoryFulfillmentService.cancelInventoryForOrder(event.orderId()));
     }
 }

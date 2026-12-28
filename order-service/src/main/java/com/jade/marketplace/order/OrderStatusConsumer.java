@@ -1,6 +1,6 @@
 package com.jade.marketplace.order;
 
-import java.util.Objects;
+import java.util.Set;
 
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.lang.NonNull;
@@ -16,7 +16,6 @@ import com.jade.marketplace.shared.kafka.events.OrderConfirmedEvent;
 import com.jade.marketplace.shared.kafka.events.PaymentFailedEvent;
 import com.jade.marketplace.shared.kafka.events.PaymentProcessedEvent;
 
-import jakarta.transaction.Transactional;
 
 /**
  * Kafka consumer that updates order status from inventory and payment checkout
@@ -41,6 +40,10 @@ public class OrderStatusConsumer {
         this.idempotencyService = idempotencyService;
     }
 
+    // Each event type has its own topic and consumer group, so outcomes of one order can arrive in any order.
+    // Transitions are only forward from the states checkout owns; CANCELLED and fulfilled states never regress.
+    private static final Set<OrderStatus> IN_CHECKOUT = Set.of(OrderStatus.PENDING, OrderStatus.PROCESSING);
+
     /**
      * Moves an order from PENDING to PROCESSING after inventory is reserved
      */
@@ -48,28 +51,29 @@ public class OrderStatusConsumer {
     public void handleInventoryReserved(InventoryReservedEvent event) {
         idempotencyService.runOnce(GROUP_INVENTORY_RESERVED,
                 KafkaEventKeys.orderEvent(KafkaTopics.INVENTORY_RESERVED, event.orderId()),
-                () -> updateStatusIfMatches(event.orderId(), OrderStatus.PENDING, OrderStatus.PROCESSING));
+                () -> transition(event.orderId(), Set.of(OrderStatus.PENDING), OrderStatus.PROCESSING));
     }
 
     /**
-     * Moves an order from PENDING to CANCELLED when inventory reservation fails
+     * Cancels an order still in checkout when inventory reservation fails
      */
     @KafkaListener(topics = KafkaTopics.INVENTORY_RESERVATION_FAILED, groupId = GROUP_INVENTORY_FAILED)
     public void handleInventoryReservationFailed(InventoryReservationFailedEvent event) {
         idempotencyService.runOnce(GROUP_INVENTORY_FAILED,
                 KafkaEventKeys.orderEvent(KafkaTopics.INVENTORY_RESERVATION_FAILED, event.orderId()),
-                () -> updateStatusIfMatches(event.orderId(), OrderStatus.PENDING, OrderStatus.CANCELLED));
+                () -> transition(event.orderId(), IN_CHECKOUT, OrderStatus.CANCELLED));
     }
 
     /**
-     * Moves an order from PROCESSING to CONFIRMED and publishes ORDER_CONFIRMED
+     * Confirms an order still in checkout (the payment outcome may overtake the reservation outcome) and records
+     * ORDER_CONFIRMED. A cancelled order stays cancelled; payment-service refunds it on ORDER_CANCELLED.
      */
     @KafkaListener(topics = KafkaTopics.PAYMENT_PROCESSED, groupId = GROUP_PAYMENT_PROCESSED)
     public void handlePaymentProcessed(PaymentProcessedEvent event) {
         idempotencyService.runOnce(GROUP_PAYMENT_PROCESSED,
                 KafkaEventKeys.orderEvent(KafkaTopics.PAYMENT_PROCESSED, event.orderId()),
                 () -> {
-                    if (updateStatusIfMatches(event.orderId(), OrderStatus.PROCESSING, OrderStatus.CONFIRMED)) {
+                    if (transition(event.orderId(), IN_CHECKOUT, OrderStatus.CONFIRMED)) {
                         orderEventProducer.publishOrderConfirmed(
                                 new OrderConfirmedEvent(event.orderId(), event.buyerId(), event.totalAmount()));
                     }
@@ -77,41 +81,25 @@ public class OrderStatusConsumer {
     }
 
     /**
-     * Moves an order to CANCELLED when payment fails during checkout
+     * Cancels an order still in checkout when payment fails
      */
     @KafkaListener(topics = KafkaTopics.PAYMENT_FAILED, groupId = GROUP_PAYMENT_FAILED)
     public void handlePaymentFailed(PaymentFailedEvent event) {
         idempotencyService.runOnce(GROUP_PAYMENT_FAILED,
                 KafkaEventKeys.orderEvent(KafkaTopics.PAYMENT_FAILED, event.orderId()),
-                () -> {
-                    Order order = findOrder(event.orderId());
-                    if (order.getStatus() != OrderStatus.CANCELLED) {
-                        order.setStatus(OrderStatus.CANCELLED);
-                        orderRepository.save(order);
-                    }
-                });
+                () -> transition(event.orderId(), IN_CHECKOUT, OrderStatus.CANCELLED));
     }
 
-    /**
-     * Updates order status only when the current status matches the expected value
-     */
-    @Transactional
-    protected boolean updateStatusIfMatches(@NonNull Long orderId, OrderStatus expected, OrderStatus next) {
-        Order order = findOrder(orderId);
-        if (order.getStatus() == expected) {
-            order.setStatus(next);
-            orderRepository.save(order);
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * Loads an order by id or throws if it does not exist
-     */
-    private Order findOrder(@NonNull Long orderId) {
-        return Objects.requireNonNull(orderRepository.findById(orderId)
+    /** Locks the order and moves it to {@code next} only from one of the {@code expected} states. */
+    private boolean transition(@NonNull Long orderId, Set<OrderStatus> expected, OrderStatus next) {
+        Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new com.jade.marketplace.exception.ResourceNotFoundException(
-                        "Cannot find order by its id: " + orderId)));
+                        "Cannot find order by its id: " + orderId));
+        if (!expected.contains(order.getStatus())) {
+            return false;
+        }
+        order.setStatus(next);
+        orderRepository.save(order);
+        return true;
     }
 }

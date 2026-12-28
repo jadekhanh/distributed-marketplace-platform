@@ -7,5 +7,12 @@ public record CartItemDto(
                 String productName,
                 Integer quantity,
                 BigDecimal unitPrice,
-                Long sellerProfileId) {
+                Long sellerProfileId,
+                Long cartItemId,
+                Long revision) {
+
+        public CartItemDto(Long productId, String productName, Integer quantity, BigDecimal unitPrice,
+                        Long sellerProfileId) {
+                this(productId, productName, quantity, unitPrice, sellerProfileId, null, null);
+        }
 }

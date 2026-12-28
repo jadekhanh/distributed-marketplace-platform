@@ -3,6 +3,7 @@ package com.jade.catalogservice.internal;
 import org.springframework.security.access.prepost.PreAuthorize;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import org.springframework.lang.NonNull;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.jade.catalogservice.product.Product;
 import com.jade.catalogservice.product.ProductService;
+import com.jade.catalogservice.product.StockReader;
 
 /**
  * REST controller - maps HTTP requests to Java methods and returns JSON
@@ -25,9 +27,11 @@ import com.jade.catalogservice.product.ProductService;
 public class InternalProductController {
 
     private final ProductService productService;
+    private final StockReader stockReader;
 
-    public InternalProductController(ProductService productService) {
+    public InternalProductController(ProductService productService, StockReader stockReader) {
         this.productService = productService;
+        this.stockReader = stockReader;
     }
 
     /**
@@ -46,12 +50,14 @@ public class InternalProductController {
     @GetMapping("/by-seller/{sellerId}")
     @PreAuthorize("hasAuthority('SERVICE_seller-service')")
     public List<ProductSummaryResponse> getProductsBySeller(@PathVariable Long sellerId) {
-        return productService.findAllProductsBySeller(sellerId).stream()
-                .map(product -> new ProductSummaryResponse(
-                        product.getId(),
-                        product.getName(),
-                        product.getPrice(),
-                        product.getQuantity()))
+        List<Product> products = productService.findAllProductsBySeller(sellerId);
+        List<Integer> stock = stockReader.sellableQuantities(products);
+        return IntStream.range(0, products.size())
+                .mapToObj(i -> new ProductSummaryResponse(
+                        products.get(i).getId(),
+                        products.get(i).getName(),
+                        products.get(i).getPrice(),
+                        stock.get(i)))
                 .toList();
     }
 
@@ -63,7 +69,7 @@ public class InternalProductController {
                 product.getId(),
                 product.getName(),
                 product.getPrice(),
-                product.getQuantity(),
+                stockReader.sellableQuantities(List.of(product)).get(0),
                 product.getSellerId());
     }
 

@@ -51,7 +51,7 @@ import io.jsonwebtoken.security.Keys;
 @WebMvcTest(controllers = { ProductMutation.class, ProductQuery.class })
 @ImportAutoConfiguration({ GraphQlAutoConfiguration.class, GraphQlWebMvcAutoConfiguration.class })
 @Import({ SecurityConfig.class, JwtFilter.class, JwtService.class, InternalAuthAutoConfiguration.class,
-        GlobalExceptionHandler.class })
+        GlobalExceptionHandler.class, StockReader.class })
 @TestPropertySource(properties = {
         "jwt.secret=" + ProductGraphQlHttpSecurityTest.JWT,
         "jwt.expiration-ms=3600000",
@@ -70,6 +70,7 @@ class ProductGraphQlHttpSecurityTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean ProductService productService;
+    @MockitoBean com.jade.catalogservice.client.InventoryServiceClient inventoryServiceClient;
 
     static String token(String role) {
         return "Bearer " + Jwts.builder().subject(role.toLowerCase() + "@example.test").claim("userId", 7)

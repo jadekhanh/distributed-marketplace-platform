@@ -44,7 +44,8 @@ import io.jsonwebtoken.security.Keys;
  * Admitted = the request got past authentication and authorization (any status except 401/403).
  */
 @WebMvcTest(controllers = com.jade.catalogservice.internal.InternalProductController.class)
-@Import({ SecurityConfig.class, JwtFilter.class, JwtService.class, InternalAuthAutoConfiguration.class })
+@Import({ SecurityConfig.class, JwtFilter.class, JwtService.class, InternalAuthAutoConfiguration.class,
+        com.jade.catalogservice.product.StockReader.class })
 @TestPropertySource(properties = {
         "jwt.secret=" + InternalEndpointSecurityTest.USER_JWT_SECRET,
         "jwt.expiration-ms=3600000",
@@ -61,6 +62,7 @@ class InternalEndpointSecurityTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean ProductService productService;
+    @MockitoBean com.jade.catalogservice.client.InventoryServiceClient inventoryServiceClient;
 
     record Ep(HttpMethod method, String path, String body, Set<String> callers, String user) {
         @Override

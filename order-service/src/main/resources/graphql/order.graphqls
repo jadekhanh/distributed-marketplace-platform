@@ -31,7 +31,11 @@ extend type Query {
 }
 
 extend type Mutation {
-  placeOrder(request: PlaceOrderRequest!): Order!
+  """
+  idempotencyKey: chosen by the client, one per checkout attempt, e.g. a UUID (8-128 characters from
+  A-Z a-z 0-9 . _ : -). Repeat it when retrying: the same buyer, key and request return the order already created.
+  """
+  placeOrder(request: PlaceOrderRequest!, idempotencyKey: String!): Order!
   cancelOrder(id: ID!): Order!
   markOrderShipped(id: ID!): Order!
   markOrderDelivered(id: ID!): Order!
