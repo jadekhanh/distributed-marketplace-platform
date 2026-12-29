@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "repository": "jadekhanh/distributed-marketplace-platform",
+  "releaseTag": "aws-release/2",
+  "commit": "00b3c273bc0245e7306808d2a4c315fe7c30731b",
+  "platform": "linux/arm64",
+  "region": "us-east-2",
+  "createdAt": "2026-12-29T07:36:48Z",
+  "ciRun": {
+    "id": 52469796248,
+    "attempt": 1,
+    "url": "https://github.com/jadekhanh/distributed-marketplace-platform/actions/runs/52469796248"
+  },
+  "releaseRun": {
+    "id": 52471542897,
+    "attempt": 1,
+    "url": "https://github.com/jadekhanh/distributed-marketplace-platform/actions/runs/52471542897"
+  },
+  "services": [
+    {
+      "name": "auth-service",
+      "repository": "marketplace/auth-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:f0ddcf84e9a0528a4d79417bd60b4dba895f6e8910f0aea82151ebe776bc57fd"
+    },
+    {
+      "name": "cart-service",
+      "repository": "marketplace/cart-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:24321315b560ec9196199d8826a2e611dcbe662f60638b277bcb98f84c82c666"
+    },
+    {
+      "name": "catalog-service",
+      "repository": "marketplace/catalog-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:e5b13d1525ca81b8a0e6e2f4deba0af131cc2ba9124a2b7d5057ccc1bbc4a242"
+    },
+    {
+      "name": "inventory-service",
+      "repository": "marketplace/inventory-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:63e42db47e7ccdb6a375c96088464d278298a048ef6fa52a71514e041389f28b"
+    },
+    {
+      "name": "notification-service",
+      "repository": "marketplace/notification-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:be75ce45b677c12e1ed8c1b267b9f97dd58764508896f21ac960ac91394fbeab"
+    },
+    {
+      "name": "order-service",
+      "repository": "marketplace/order-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:fc2a38e183ec4aeda7cd922d330210301d3b2737e4a7c49aa6ba4a8350f77f60"
+    },
+    {
+      "name": "payment-service",
+      "repository": "marketplace/payment-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:4fdc201c76878318b1ecd85aa835539c246012e3d7e3d8c0fd83e3540cec387b"
+    },
+    {
+      "name": "review-service",
+      "repository": "marketplace/review-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:f0a6add5f59e5eedceba7bf358c49a783b0669f8f99ee4d59d584f47e2d920a8"
+    },
+    {
+      "name": "seller-service",
+      "repository": "marketplace/seller-service",
+      "tag": "sha-00b3c273bc0245e7306808d2a4c315fe7c30731b",
+      "digest": "sha256:6742926f3e2d698b7e2455e7f1eb6b1939f1082e673f3eea5aec152d451c5cb6"
+    }
+  ],
+  "infrastructureImages": {
+    "MYSQL_IMAGE": "mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea",
+    "REDIS_IMAGE": "redis@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669",
+    "KAFKA_IMAGE": "apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed"
+  }
+}

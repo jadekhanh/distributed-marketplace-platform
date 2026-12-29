@@ -682,6 +682,8 @@ Each service runs its own Flyway migrations on startup against its database.
 
 ### Registration and GraphQL contracts
 
+auth-service runs **one root field per request**: aliased or repeated `login`/`register` calls in one request are refused before anything runs. catalog-service answers `{ platformRelease }` with the commit its image was built from (`unknown` for local builds).
+
 **Registration** (`register` mutation, auth-service): `role` is optional.
 
 | Input | Result |
@@ -811,7 +813,7 @@ python3 scripts/validation/check_prod_compose.py   # renders with synthetic valu
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file <file> config --quiet
 ```
 
-It has been started once, on the Release 1 build runner, never on AWS. It has no entry point until the HTTPS proxy is added. AWS credentials come from a further overlay, `docker-compose.aws.yml` (below). Compose itself does not verify that an image reference is a digest; the deployment step must. The overlay needs Docker Compose 2.24 or later for `!reset`.
+It has been started once, on the Release 1 build runner, never on AWS. Its only entry point is the HTTPS proxy of a further overlay, `docker-compose.proxy.yml` ([routes, limits, certificate](docs/aws-https-proxy.md)). AWS credentials come from a further overlay, `docker-compose.aws.yml` (below). Compose itself does not verify that an image reference is a digest; the deployment step must. The overlay needs Docker Compose 2.24 or later for `!reset`.
 
 ### Failure diagnostics
 
@@ -906,7 +908,7 @@ On the planned EC2 host only catalog-service can use S3, with temporary credenti
 
 **Release 1** (`aws-release/1`, commit `8f4ea69`) was [published](https://github.com/jadekhanh/distributed-marketplace-platform/releases/tag/aws-release/1) on 2026-12-29 and verified: the archived, validated, ECR and manifest digests are identical for all nine; 1.80 GB compressed in total. During its build all nine services and MySQL, Redis and Kafka reported healthy under the production overlay, using about 4.1 GiB idle. That is a startup check, **not** an end-to-end test, and nothing has been deployed. Its images have known vulnerabilities in operating system packages and in Java libraries (see [the plan](docs/aws-deployment-plan.md), section 12.1), so do not expose them to the internet without assessing them.
 
-**Current state.** Release 2 (dependency and OS updates, private S3 images) is pending: it has no tag and no published images. The AWS runtime infrastructure is prepared locally and **nothing is deployed**. The plan is one EC2 instance in `us-east-2` for at most 2 hours, within a USD 5 total project budget. Rollback is to be demonstrated between Release 2 and a later Release 3, not back to Release 1. Security findings remain open and unaccepted.
+**Current state.** Release 2 (`aws-release/2`, dependency and OS updates, private S3 images) is published. The AWS runtime and EC2 infrastructure ([details](docs/aws-ec2-infrastructure.md)) is prepared and tested offline, and **nothing is deployed**. The plan is one EC2 instance in `us-east-2` for at most 2 hours, within a USD 5 total project budget. Rollback is to be demonstrated between Release 2 and a later Release 3, not back to Release 1. Security findings remain open and unaccepted.
 
 Trigger: pushing a protected tag `aws-release/<number>`, nothing else.
 

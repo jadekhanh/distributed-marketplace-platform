@@ -1,0 +1,4 @@
+extend type Query {
+    # The commit the running catalog image was built from, or "unknown". Image digests identify a deployment.
+    platformRelease: String!
+}

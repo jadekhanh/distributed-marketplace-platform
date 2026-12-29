@@ -39,6 +39,8 @@ class Ctx:
 C = Ctx()
 C.results, C.evidence, C.mem, C.failed_mandatory = [], {}, [], False
 C.running = set()
+# set by scripts/rehearsal: use an already running stack, and reach the public APIs through its HTTPS proxy
+C.attached, C.proxy = False, None
 C.evidence_saved, C.started = False, time.time()
 
 
@@ -54,6 +56,8 @@ def sh(args, env=None, input=None, timeout=120, check=True):
 
 
 def harness(*args, timeout=300, check=True):
+    if C.attached:  # someone else starts and removes the stack
+        return None
     env = dict(os.environ, VALIDATION_DIR=C.vdir)
     return sh([HARNESS, *args], env=env, timeout=timeout, check=check)
 
@@ -142,18 +146,27 @@ def esc(s):
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-def gql(svc, query, variables=None, token=None, expect_errors=False):
-    """POST a GraphQL document from inside the service's container; credentials only via stdin."""
-    body = json.dumps({"query": query, "variables": variables or {}})
+def post(svc, body, token):
+    """(HTTP status as text, response body, transport exit status)"""
+    if C.proxy:
+        status, data = C.proxy("/%s/graphql" % svc, body, {"Authorization": "Bearer %s" % token} if token else {})
+        return str(status), data.decode("utf-8", "replace"), 0
     cfg = ['url = "http://localhost:%d/graphql"' % PORTS[svc], 'request = "POST"',
            'header = "Content-Type: application/json"']
     if token:
         cfg.append('header = "Authorization: Bearer %s"' % token)
     cfg.append('data-binary = "%s"' % esc(body))
-    started = time.time()
     p = sh(["docker", "exec", "-i", cname(svc), "curl", "-s", "-m", "120", "-w", "\n%{http_code}", "-K", "-"],
            input="\n".join(cfg) + "\n", timeout=150, check=False)
     raw, _, code = p.stdout.rpartition("\n")
+    return code, raw, p.returncode
+
+
+def gql(svc, query, variables=None, token=None, expect_errors=False):
+    """POST a GraphQL document from inside the service's container; credentials only via stdin."""
+    body = json.dumps({"query": query, "variables": variables or {}})
+    started = time.time()
+    code, raw, exit_status = post(svc, body, token)
     try:
         doc = json.loads(raw)
     except ValueError:
@@ -161,7 +174,7 @@ def gql(svc, query, variables=None, token=None, expect_errors=False):
             for s in sorted(C.running):
                 sh(["docker", "kill", "-s", "QUIT", cname(s)], check=False)
         raise StepFail("%s: HTTP %s, non-JSON response (curl exit %s after %.1fs)"
-                       % (svc, code, p.returncode, time.time() - started))
+                       % (svc, code, exit_status, time.time() - started))
     errs = doc.get("errors")
     if errs and not expect_errors:
         raise StepFail("%s: HTTP %s GraphQL errors: %s" % (svc, code, "; ".join(
@@ -368,6 +381,7 @@ def run(args, deadline):
     pw = "Aa1!" + secrets.token_hex(8)
     seller_mail, buyer_mail, buyer2_mail = ["%s-%s@e2e.example.test" % (r, rid) for r in ("seller", "buyer", "buyer2")]
     store, prod, cat = "Plushies Factory " + rid, "Bunny Plushie " + rid, "Plushies " + rid
+    C.buyer_mail, C.pw = buyer_mail, pw
     E = C.evidence
     staged = args.mode == "staged"
 

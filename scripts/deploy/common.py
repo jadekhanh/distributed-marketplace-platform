@@ -6,16 +6,16 @@ class DeployError(Exception):
     pass
 
 
-def aws(*args, profile=None):
+def aws(*args, profile=None, timeout=60):
     """Returns the parsed JSON answer. On failure only the AWS error code is reported, never the output."""
     command = ["aws", *args, "--output", "json"] + (["--profile", profile] if profile else [])
     what = "aws %s %s" % (args[0], args[1])
     try:  # neither exception may reach the console: both carry what the command wrote
-        done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise DeployError(what + " timed out") from None
     if done.returncode != 0:
-        code = re.search(r"An error occurred \((\w+)\)", done.stderr)
+        code = re.search(r"An error occurred \(([\w.]+)\)", done.stderr)
         raise DeployError("%s failed: %s" % (what, code.group(1) if code else "no AWS error code"))
     try:
         return json.loads(done.stdout) if done.stdout.strip() else {}

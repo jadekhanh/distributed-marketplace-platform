@@ -1,0 +1,108 @@
+# The full demonstration on a GitHub ARM64 runner, without AWS: Release 2's published images, then Release 3's, then
+# Release 2 again. Triggered by pushing a tag aws-rehearsal/<number> on the deployment branch (a tag runs the workflow
+# of its own commit, so nothing has to reach main). Needs aws-release/3 published first, for its manifest and archives.
+name: Full-stack rehearsal
+
+on:
+  push:
+    tags: ["aws-rehearsal/*"]
+
+permissions: {}
+
+concurrency:
+  group: rehearsal
+  cancel-in-progress: false
+
+# bash with -e and pipefail: GitHub's default shell ignores a failure before a pipe
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rehearse:
+    name: Deploy, check out, recover, upgrade, roll back (arm64)
+    if: ${{ github.repository == 'jadekhanh/distributed-marketplace-platform' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASELINE: deploy/aws/releases/aws-release-2.json
+      UPGRADE_TAG: aws-release/3
+      REGISTRY: localhost:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools, disk and a disposable registry
+        run: |
+          command -v skopeo || { sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends skopeo; }
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
+          test "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge 12
+          docker run -d --name registry -p 127.0.0.1:5000:5000 \
+            registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          sudo install -d -m 0755 -o "$(id -u)" /run/marketplace /run/marketplace/aws
+      - name: The upgrade release's manifest
+        run: gh release download "$UPGRADE_TAG" -R "$GITHUB_REPOSITORY" -p release-manifest.json -O "$RUNNER_TEMP/upgrade.json"
+      - name: Release 2's original archives, verified and loaded
+        run: |
+          run_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["releaseRun"]["id"])' "$BASELINE")
+          if ! gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n release-images -D "$RUNNER_TEMP/baseline"; then
+            # the originals expired: the copy that preserve-release.yml kept (same bytes, checked below)
+            kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=release-2-images-preserved" \
+              --jq '[.artifacts[] | select((.expired | not) and (.workflow_run.head_branch | startswith("aws-preserve/"))
+                    and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id')
+            gh run download "$kept" -R "$GITHUB_REPOSITORY" -n release-2-images-preserved -D "$RUNNER_TEMP/baseline"
+          fi
+          python3 scripts/rehearsal/load_images.py "$BASELINE" "$RUNNER_TEMP/baseline" "$REGISTRY" --delete
+      - name: Release 3's archives, verified and loaded
+        run: |
+          run_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["releaseRun"]["id"])' "$RUNNER_TEMP/upgrade.json")
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n release-images -D "$RUNNER_TEMP/upgrade"
+          python3 scripts/rehearsal/load_images.py "$RUNNER_TEMP/upgrade.json" "$RUNNER_TEMP/upgrade" "$REGISTRY" --delete
+      - name: Rehearse
+        run: |
+          python3 scripts/rehearsal/rehearse.py --registry "$REGISTRY" --baseline "$BASELINE" \
+            --upgrade "$RUNNER_TEMP/upgrade.json" --out "$RUNNER_TEMP/evidence"
+      - name: Resources
+        if: ${{ always() }}
+        run: |
+          df -h /
+          docker system df
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: rehearsal-evidence
+          path: |
+            ${{ runner.temp }}/evidence
+            ${{ runner.temp }}/upgrade.json
+          retention-days: 90
+
+  scan:
+    name: Scan the images that are not built here
+    if: ${{ github.repository == 'jadekhanh/distributed-marketplace-platform' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Grype, by checksum
+        run: |
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/grype.tar.gz" \
+            https://github.com/anchore/grype/releases/download/v0.124.0/grype_0.124.0_linux_arm64.tar.gz
+          echo "aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145  $RUNNER_TEMP/grype.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/grype.tar.gz" -C "$RUNNER_TEMP" grype
+      - name: Scan
+        run: python3 scripts/rehearsal/image_scan.py "$RUNNER_TEMP/grype" "$RUNNER_TEMP/scan"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: infrastructure-image-scan
+          path: ${{ runner.temp }}/scan
+          retention-days: 90

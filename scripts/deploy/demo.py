@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""
+The demonstration's synthetic business data, through the public HTTPS routes only, from the owner's machine.
+
+  demo.py create --ip A --state FILE [--cafile ca.pem]   seller, product, image, buyer, one confirmed order
+  demo.py verify --ip A --state FILE [--cafile ca.pem]   after a release change: all of it is still there and behaves
+  demo.py order  --ip A --state FILE [--cafile ca.pem]   one more confirmed order on the release now running
+
+The certificate is always verified. The state file (mode 600, keep it outside the repository) holds the synthetic
+accounts' passwords. No token, password or presigned URL is printed.
+"""
+import argparse, json, os, pathlib, re, secrets, sys, time, urllib.error, urllib.request, uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import stack as stacks
+from common import DeployError, write_private
+
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                    "1f15c4890000000d4944415478da63fcffff3f030005fe02fea7359c1e0000000049454e44ae426082")
+ADDRESS = {"recipientName": "Demo Buyer", "street": "1 Synthetic Way", "city": "Testville", "state": "TS",
+           "postalCode": "00000", "country": "Testland", "phone": "000-000-0000", "saveAddress": False}
+PLACE = ("mutation($r:PlaceOrderRequest!,$k:String!){placeOrder(request:$r,idempotencyKey:$k){id status}}")
+
+
+def require(condition, what):
+    if not condition:
+        raise DeployError(what)
+
+
+def fetch_url(url):
+    try:
+        with urllib.request.urlopen(url, timeout=20) as answer:
+            return answer.read()
+    except (urllib.error.URLError, OSError) as e:  # the URL carries a signature: never print it
+        raise DeployError("the presigned image URL could not be read (%s)" % type(e).__name__) from None
+
+
+class Demo:
+    def __init__(self, ask, fetch=fetch_url, say=print, sleep=time.sleep):
+        self.ask, self.fetch, self.say, self.sleep = ask, fetch, say, sleep
+
+    def gql(self, service, query, variables=None, token=None):
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        status, data = self.ask("/%s/graphql" % service, json.dumps({"query": query, "variables": variables or {}}),
+                                headers)
+        try:
+            document = json.loads(data)
+        except ValueError:
+            document = {}
+        errors = document.get("errors")
+        require(status == 200 and not errors and document.get("data") is not None, "%s: HTTP %s %s" % (
+            service, status, "; ".join(str(e.get("message", "?"))[:80] for e in errors or [])))
+        return document["data"]
+
+    def wait(self, what, probe, seconds=90):
+        for _ in range(seconds // 2):
+            if probe():
+                return
+            self.sleep(2)
+        raise DeployError("timed out waiting for " + what)
+
+    def login(self, email, password):
+        return self.gql("auth", "mutation($r:LoginRequest){login(request:$r){token}}",
+                        {"r": {"email": email, "password": password}})["login"]["token"]
+
+    def register(self, email, password):
+        return self.gql("auth", "mutation($r:RegisterRequest){register(request:$r){token}}",
+                        {"r": {"email": email, "password": password, "firstName": "Demo",
+                               "lastName": "User"}})["register"]["token"]
+
+    def confirmed_order(self, state, token):
+        """One unit in the cart, ordered, and followed until the saga confirms it."""
+        self.wait("an empty cart", lambda: not self.gql("cart", "{getCart{items{id}}}", None, token)["getCart"]["items"])
+        self.gql("cart", "mutation($r:AddToCartRequest!){addToCart(request:$r){id}}",
+                 {"r": {"productId": state["product"], "quantity": 1}}, token)
+        key = str(uuid.uuid4())
+        order = self.gql("order", PLACE, {"r": ADDRESS, "k": key}, token)["placeOrder"]["id"]
+        self.wait("order %s to be confirmed" % order, lambda: self.gql(
+            "order", "query($id:ID!){findById(id:$id){status}}", {"id": order}, token)["findById"]["status"]
+            == "CONFIRMED")
+        # the consumers finish after the order is confirmed: leave nothing in flight
+        self.wait("the notifications of order %s" % order, lambda: self.notifications(token, order) == 3)
+        self.wait("the cart to be cleared", lambda: not self.gql("cart", "{getCart{items{id}}}", None, token)[
+            "getCart"]["items"])
+        return {"id": order, "key": key}
+
+    def notifications(self, token, order):
+        found = self.gql("notification", "{findAllNotifications{message}}", None, token)["findAllNotifications"]
+        return sum(bool(re.search(r"#%s\b" % order, n["message"])) for n in found)
+
+    def image(self, state):
+        product = self.gql("catalog", "query($id:ID!){product(id:$id){images{url}}}", {"id": state["product"]})
+        signed = [i["url"] for i in product["product"]["images"] if "X-Amz-Signature" in i["url"]]
+        require(len(signed) == 1 and self.fetch(signed[0]) == PNG, "the uploaded image cannot be read back")
+
+    def create(self):
+        run = secrets.token_hex(4)
+        state = {"password": "Aa1!" + secrets.token_hex(12), "seller": "seller-%s@demo.example.test" % run,
+                 "buyer": "buyer-%s@demo.example.test" % run}
+        token = self.register(state["seller"], state["password"])
+        self.gql("seller", "mutation($r:CreateSellerProfileRequest!){createSellerProfile(request:$r){id}}",
+                 {"r": {"storeName": "Demo " + run, "description": "synthetic"}}, token)
+        seller = self.login(state["seller"], state["password"])  # the SELLER role is in a new token
+        category = self.gql("catalog", "mutation($r:CreateCategoryRequest!){createCategory(request:$r){id}}",
+                            {"r": {"name": "Demo " + run, "description": "synthetic"}}, seller)["createCategory"]["id"]
+        state["product"] = self.gql(
+            "catalog", "mutation($r:CreateProductRequest!){createProduct(request:$r){id}}",
+            {"r": {"name": "Demo plushie " + run, "description": "synthetic", "price": 25.0, "quantity": 20,
+                   "categoryId": category, "url": ["https://images.example.test/%s.png" % run]}}, seller)[
+            "createProduct"]["id"]
+        body = (b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n"
+                b"Content-Type: image/png\r\n\r\n" + PNG + b"\r\n--B--\r\n")
+        status = self.ask("/catalog/products/%s/images" % state["product"], body, {
+            "Content-Type": "multipart/form-data; boundary=B", "Authorization": "Bearer " + seller})[0]
+        require(status == 200, "image upload: HTTP %s" % status)
+        self.image(state)
+        buyer = self.register(state["buyer"], state["password"])
+        state["orders"] = [self.confirmed_order(state, buyer)]
+        self.say("created: product %s with its image, order %s CONFIRMED" % (state["product"], state["orders"][0]["id"]))
+        return state
+
+    def verify(self, state):
+        buyer, seller = (self.login(state[who], state["password"]) for who in ("buyer", "seller"))
+        sold = self.gql("seller", "{sellerDashboard{orders{id}}}", None, seller)["sellerDashboard"]["orders"]
+        for order in state["orders"]:
+            found = self.gql("order", "query($id:ID!){findById(id:$id){status}}", {"id": order["id"]}, buyer)
+            require(found["findById"]["status"] == "CONFIRMED", "order %s is no longer CONFIRMED" % order["id"])
+            again = self.gql("order", PLACE, {"r": ADDRESS, "k": order["key"]}, buyer)["placeOrder"]["id"]
+            require(str(again) == str(order["id"]), "the idempotency key of order %s made another order" % order["id"])
+            require(self.notifications(buyer, order["id"]) == 3,
+                    "notifications of order %s are not all there" % order["id"])
+            require(str(order["id"]) in [str(o["id"]) for o in sold], "the dashboard lost order %s" % order["id"])
+        self.image(state)
+        self.say("verified: both logins, %d order(s) with idempotency keys, notifications, dashboard, image"
+                 % len(state["orders"]))
+
+    def order(self, state):
+        state["orders"].append(self.confirmed_order(state, self.login(state["buyer"], state["password"])))
+        self.say("new order %s CONFIRMED" % state["orders"][-1]["id"])
+        return state
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("action", choices=("create", "verify", "order"))
+    p.add_argument("--ip", required=True)
+    p.add_argument("--state", required=True)
+    p.add_argument("--cafile")
+    a = p.parse_args(argv)
+    path = pathlib.Path(a.state).expanduser().resolve()
+    demo = Demo(lambda url, body, headers: stacks.call(a.ip, url, body, headers, cafile=a.cafile, connect=a.ip))
+    try:
+        require(not str(path).startswith(str(pathlib.Path(__file__).resolve().parents[2]) + os.sep),
+                "keep the state file outside the repository")
+        if a.action == "create":
+            require(not path.exists(), "the state file exists: use another name")
+            state = demo.create()
+        else:
+            state = json.loads(path.read_text())
+            if a.action == "verify":
+                demo.verify(state)
+            else:
+                demo.order(state)
+        write_private(str(path), json.dumps(state) + "\n", 0o600)
+    except (DeployError, OSError, KeyError, ValueError) as e:
+        sys.exit("FAILED: %s" % (e if isinstance(e, DeployError) else type(e).__name__))
+
+
+if __name__ == "__main__":
+    main()

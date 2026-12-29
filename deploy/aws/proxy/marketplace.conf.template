@@ -1,0 +1,167 @@
+# The only public entry point. Rendered into /etc/nginx/conf.d by the image; only ${PROXY_*} is substituted.
+# Default deny: a path is reachable only if it has a location below, and the path sent upstream is written here.
+
+# Docker's DNS, asked again every few seconds, so recreated containers are found (upstreams are variables)
+resolver 127.0.0.11 valid=5s ipv6=off;
+resolver_timeout 3s;
+server_tokens off;
+# nginx error messages quote the request line, including any query string: keep only fatal ones
+error_log /dev/stderr crit;
+# no URI, query, header, referrer or body: a route label instead
+log_format safe '$time_iso8601 $remote_addr $request_method $route $status $body_bytes_sent $request_time';
+
+limit_req_zone $binary_remote_addr zone=auth:1m rate=${PROXY_AUTH_RATE};
+limit_req_zone $binary_remote_addr zone=graphql:1m rate=${PROXY_GRAPHQL_RATE};
+limit_req_zone $binary_remote_addr zone=upload:1m rate=${PROXY_UPLOAD_RATE};
+limit_conn_zone $binary_remote_addr zone=perip:1m;
+limit_req_status 429;
+limit_conn_status 429;
+limit_req_log_level info;
+
+# a browser on this same origin would otherwise look cross-origin to a service; other origins are passed on
+map "$http_origin|$http_host" $forward_origin {
+    default $http_origin;
+    "~^https://([^|/]+)\|\1$" "";
+}
+
+server {
+    listen 8443 ssl default_server;
+    ssl_certificate /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_tickets off;
+    access_log /dev/stdout safe;
+    set $route other;
+
+    client_header_timeout 10s;
+    client_body_timeout 15s;
+    send_timeout 15s;
+    keepalive_timeout 30s;
+    client_max_body_size 1k;
+    limit_conn perip 20;
+
+    # allow-list of request headers: nothing a caller invents (X-Service-Authorization, X-Forwarded-*, Cookie)
+    proxy_pass_request_headers off;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Content-Type $content_type;
+    proxy_set_header Accept $http_accept;
+    proxy_set_header Origin $forward_origin;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_next_upstream off;
+    proxy_connect_timeout 3s;
+    proxy_send_timeout ${PROXY_READ_TIMEOUT};
+    proxy_read_timeout ${PROXY_READ_TIMEOUT};
+
+    proxy_hide_header Cache-Control;
+    proxy_hide_header Pragma;
+    proxy_hide_header Expires;
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header X-Frame-Options;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'" always;
+
+    # register and login share this endpoint with `me`; the small body also bounds how many aliased
+    # mutations one request can carry
+    location = /auth/graphql {
+        set $route auth;
+        if ($request_method != POST) { return 405; }
+        limit_req zone=auth burst=${PROXY_AUTH_BURST} nodelay;
+        client_max_body_size 4k;
+        set $upstream auth-service:8083;
+        proxy_pass http://$upstream/graphql;
+    }
+    location = /catalog/graphql {
+        set $route catalog;
+        if ($request_method != POST) { return 405; }
+        limit_req zone=graphql burst=${PROXY_GRAPHQL_BURST} nodelay;
+        client_max_body_size 64k;
+        set $upstream catalog-service:8084;
+        proxy_pass http://$upstream/graphql;
+    }
+    location = /cart/graphql {
+        set $route cart;
+        if ($request_method != POST) { return 405; }
+        limit_req zone=graphql burst=${PROXY_GRAPHQL_BURST} nodelay;
+        client_max_body_size 64k;
+        set $upstream cart-service:8085;
+        proxy_pass http://$upstream/graphql;
+    }
+    location = /order/graphql {
+        set $route order;
+        if ($request_method != POST) { return 405; }
+        limit_req zone=graphql burst=${PROXY_GRAPHQL_BURST} nodelay;
+        client_max_body_size 64k;
+        set $upstream order-service:8080;
+        proxy_pass http://$upstream/graphql;
+    }
+    location = /seller/graphql {
+        set $route seller;
+        if ($request_method != POST) { return 405; }
+        limit_req zone=graphql burst=${PROXY_GRAPHQL_BURST} nodelay;
+        client_max_body_size 64k;
+        set $upstream seller-service:8086;
+        proxy_pass http://$upstream/graphql;
+    }
+    location = /review/graphql {
+        set $route review;
+        if ($request_method != POST) { return 405; }
+        limit_req zone=graphql burst=${PROXY_GRAPHQL_BURST} nodelay;
+        client_max_body_size 64k;
+        set $upstream review-service:8088;
+        proxy_pass http://$upstream/graphql;
+    }
+    location = /notification/graphql {
+        set $route notification;
+        if ($request_method != POST) { return 405; }
+        limit_req zone=graphql burst=${PROXY_GRAPHQL_BURST} nodelay;
+        client_max_body_size 64k;
+        set $upstream notification-service:8087;
+        proxy_pass http://$upstream/graphql;
+    }
+    location ~ "^/catalog/products/([0-9]{1,18})/images$" {
+        set $route upload;
+        set $product $1;
+        if ($request_method != POST) { return 405; }
+        limit_req zone=upload burst=${PROXY_UPLOAD_BURST} nodelay;
+        # the service's own limits: 5 MB per file, 6 MB per multipart request
+        client_max_body_size 6m;
+        set $upstream catalog-service:8084;
+        proxy_pass http://$upstream/products/$product/images;
+    }
+    location / {
+        return 404;
+    }
+}
+
+# port 80: certificate challenges and nothing else, not even a redirect
+server {
+    listen 8080 default_server;
+    access_log /dev/stdout safe;
+    set $route acme;
+    client_header_timeout 10s;
+    client_max_body_size 1k;
+
+    location ^~ /.well-known/acme-challenge/ {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        root /var/www/acme;
+        default_type text/plain;
+        disable_symlinks on;
+        try_files $uri =404;
+    }
+    location / {
+        return 404;
+    }
+}
+
+# inside the container only, for the health check
+server {
+    listen 127.0.0.1:8081;
+    access_log off;
+    location = /healthz { return 200 "ok\n"; }
+}

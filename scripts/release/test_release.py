@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Negative tests of the release scripts. Synthetic fixtures only: no network, Docker, Maven or AWS."""
 import hashlib, io, json, pathlib, re, shutil, sys, tarfile, tempfile, unittest, zipfile
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import common, images, manifest, publish, release_gate
+import common, images, manifest, publish, release_gate, preserve
 from common import ReleaseError, SERVICES
 
 SHA = "a" * 40
@@ -150,7 +151,7 @@ def jar_bytes(files=None, start="x.App", major=b"\x00\x41"):
 
 def config(**changes):
     c = {"os": "linux", "architecture": "arm64", "config": {
-        "User": "10001:10001", "Entrypoint": ["java", "-jar", "/app/app.jar"], "Env": ["JAVA_VERSION=jdk-21.0.1+1"],
+        "User": "10001:10001", "Entrypoint": ["java", "-jar", "/app/app.jar"], "Env": ["JAVA_VERSION=jdk-21.0.1+1", "PLATFORM_REVISION=" + SHA],
         "Labels": {"org.opencontainers.image.title": "auth-service", "org.opencontainers.image.revision": SHA}}}
     c["config"].update({k: v for k, v in changes.items() if k not in c})
     c.update({k: v for k, v in changes.items() if k in c and k != "config"})
@@ -181,6 +182,8 @@ class Images(unittest.TestCase):
         self.assertIn("not linux/arm64", self.problems(config(architecture="amd64")))
         self.assertIn("runtime user", self.problems(config(User="0")))
         self.assertIn("not 21", self.problems(config(Env=["JAVA_VERSION=jdk-17"])))
+        for env in (["JAVA_VERSION=jdk-21"], ["JAVA_VERSION=jdk-21", "PLATFORM_REVISION=" + OTHER]):
+            self.assertIn("PLATFORM_REVISION", self.problems(config(Env=env)))
         self.assertIn("title label", self.problems(config(Labels={"org.opencontainers.image.title": "cart-service"})))
         self.assertIn("revision label", self.problems(config(Labels={"org.opencontainers.image.revision": OTHER})))
         self.assertIn("Start-Class", self.problems(jar=jar_bytes(start="x.Other")))
@@ -392,6 +395,68 @@ class Workflow(unittest.TestCase):
             self.assertIn("@sha256:", default)
             self.assertEqual(default, re.search(rf"^\s+{name}: (\S+)$", workflow, re.M).group(1))
         self.assertRegex(dockerfile, r"(?m)^ARG UBUNTU_SNAPSHOT=\d{8}T\d{6}Z$")
+
+    def test_nothing_service_or_commit_specific_comes_before_the_shared_layers(self):
+        runtime = (common.ROOT / "Dockerfile").read_text().split(" AS runtime\n")[1]
+        instructions = [line for line in runtime.splitlines() if re.match(r"^[A-Z]+ ", line)]
+        shared_until = next(i for i, line in enumerate(instructions) if line.startswith("RUN groupadd"))
+        before = instructions[:shared_until + 1]
+        self.assertEqual(["ARG UBUNTU_SNAPSHOT", "RUN export", "RUN groupadd"],
+                         [" ".join(line.split()[:2]).split("=")[0] for line in before])
+        after = "\n".join(instructions[shared_until + 1:])
+        for needed in ("ARG SERVICE_MODULE", "LABEL org.opencontainers.image.title", "ARG REVISION",
+                       "ENV PLATFORM_REVISION", "USER 10001:10001"):
+            self.assertIn(needed, after)
+        self.assertLess(after.index("COPY --from=build"), after.index("ARG REVISION"))
+        self.assertIn("ge 5.40.1-7ubuntu0.7", runtime)
+        self.assertIn("ge 3.5.5-1ubuntu3.8", runtime)
+
+    def test_rehearsal_and_preservation_need_no_credential_and_no_main_branch(self):
+        for name, pattern in (("rehearsal", "aws-rehearsal/*"), ("preserve-release", "aws-preserve/*")):
+            text = (common.ROOT / ".github/workflows" / (name + ".yml")).read_text()
+            trigger = text.split("\non:\n")[1].split("\npermissions")[0]
+            self.assertEqual('push:\n    tags: ["%s"]' % pattern, trigger.strip())
+            for forbidden in ("id-token", "secrets.", "environment:", "configure-aws-credentials", ": write",
+                              "docker build", "buildx"):
+                self.assertNotIn(forbidden, text, name)
+            for used in re.findall(r"uses: (\S+)", text):
+                self.assertRegex(used, r"@[0-9a-f]{40}$")
+            for used in re.findall(r"(?:image: |registry:2|python:\S*)(@sha256:\S+)?", text):
+                self.assertNotIn("latest", used)
+
+    def test_only_the_pinned_original_of_release_2_can_be_preserved(self):
+        release = manifest.load(common.ROOT / "deploy/aws/releases/aws-release-2.json")
+        run = {"path": ".github/workflows/release.yml", "event": "push", "conclusion": "success",
+               "head_sha": release["commit"], "head_branch": "aws-release/2"}
+        original = {"id": preserve.ARTIFACT_ID, "digest": preserve.ARTIFACT_DIGEST, "name": "release-images",
+                    "expired": False}
+
+        def api(run_, artifacts):
+            return lambda path: {"artifacts": artifacts} if "/artifacts" in path else run_
+
+        self.assertEqual(release["releaseRun"]["id"], preserve.source(api(run, [original]), release)[0])
+        for name, fake in {
+            "another commit": api(dict(run, head_sha="f" * 40), [original]),
+            "a failed run": api(dict(run, conclusion="failure"), [original]),
+            "another workflow": api(dict(run, path=".github/workflows/ci.yml"), [original]),
+            "a second artifact of that name": api(run, [original, original]),
+            "none": api(run, []),
+            "expired": api(run, [dict(original, expired=True)]),
+            "other bytes": api(run, [dict(original, digest="sha256:" + "0" * 64)]),
+            "another id": api(run, [dict(original, id=1)]),
+        }.items():
+            with self.subTest(name), self.assertRaises(ReleaseError):
+                preserve.source(fake, release)
+        with self.assertRaises(ReleaseError):
+            preserve.source(api(run, [original]), dict(release, releaseTag="aws-release/1"))
+
+    def test_layer_report_counts_a_shared_layer_once(self):
+        layers = {s: {"layers": [b"base" * 10, s.encode()]} for s in common.SERVICES}
+        with mock.patch.object(images, "read_archive", lambda path: layers[path.name[:-len(".oci.tar")]]):
+            report = images.layer_report("unused")
+        self.assertEqual(1 + len(common.SERVICES), report["uniqueLayers"])
+        self.assertEqual(40 + sum(map(len, common.SERVICES)), report["uniqueBytes"])
+        self.assertGreater(report["sumOverImagesBytes"], report["uniqueBytes"])
 
     def test_actions_are_pinned_and_infrastructure_tags_match_compose(self):
         for used in re.findall(r"uses: (\S+)", self.text):

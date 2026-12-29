@@ -1,0 +1,26 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Read", "Effect": "Allow", "Action": ["ec2:DescribeImages", "ec2:DescribeSubnets", "ec2:DescribeInstances", "ec2:DescribeInstanceAttribute", "ec2:DescribeInstanceCreditSpecifications", "ec2:DescribeVolumes", "ec2:DescribeSecurityGroups", "ssm:DescribeInstanceInformation", "ssm:GetCommandInvocation"], "Resource": "*"},
+    {"Sid": "ReadTheTwoRoles", "Effect": "Allow", "Action": ["iam:GetInstanceProfile", "iam:GetRole"], "Resource": ["arn:aws:iam::ACCOUNT_ID:instance-profile/marketplace-instance", "arn:aws:iam::ACCOUNT_ID:role/marketplace-scheduler"]},
+    {"Sid": "LaunchInstance", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:instance/*", "Condition": {"StringEquals": {"aws:RequestTag/Project": "marketplace-temp", "ec2:InstanceType": "t4g.xlarge", "ec2:MetadataHttpTokens": "required"}, "NumericLessThanEquals": {"ec2:MetadataHttpPutResponseHopLimit": "1"}, "ArnEquals": {"ec2:InstanceProfile": "arn:aws:iam::ACCOUNT_ID:instance-profile/marketplace-instance"}}},
+    {"Sid": "LaunchVolume", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:volume/*", "Condition": {"StringEquals": {"aws:RequestTag/Project": "marketplace-temp", "ec2:VolumeType": "gp3"}, "Bool": {"ec2:Encrypted": "true"}, "NumericLessThanEquals": {"ec2:VolumeSize": "50"}}},
+    {"Sid": "LaunchInterface", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:network-interface/*", "Condition": {"StringEquals": {"aws:RequestTag/Project": "marketplace-temp"}, "ArnEquals": {"ec2:Vpc": "arn:aws:ec2:us-east-2:ACCOUNT_ID:vpc/VPC_ID"}}},
+    {"Sid": "LaunchIntoDefaultSubnets", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:subnet/*", "Condition": {"ArnEquals": {"ec2:Vpc": "arn:aws:ec2:us-east-2:ACCOUNT_ID:vpc/VPC_ID"}}},
+    {"Sid": "LaunchWithOwnGroup", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:security-group/*", "Condition": {"StringEquals": {"ec2:ResourceTag/Project": "marketplace-temp"}}},
+    {"Sid": "LaunchFromThePinnedImage", "Effect": "Allow", "Action": ["ec2:RunInstances"], "Resource": "arn:aws:ec2:us-east-2::image/ami-068ce966b6b27ec3a"},
+    {"Sid": "NeverSpot", "Effect": "Deny", "Action": ["ec2:RunInstances"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:instance/*", "Condition": {"StringEquals": {"ec2:InstanceMarketType": "spot"}}},
+    {"Sid": "TagOnlyWhatIsBeingCreated", "Effect": "Allow", "Action": ["ec2:CreateTags"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:*/*", "Condition": {"StringEquals": {"ec2:CreateAction": ["RunInstances", "CreateSecurityGroup"]}}},
+    {"Sid": "CreateOwnGroup", "Effect": "Allow", "Action": ["ec2:CreateSecurityGroup"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:security-group/*", "Condition": {"StringEquals": {"aws:RequestTag/Project": "marketplace-temp"}}},
+    {"Sid": "CreateGroupInDefaultVpc", "Effect": "Allow", "Action": ["ec2:CreateSecurityGroup"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:vpc/VPC_ID"},
+    {"Sid": "RulesOnOwnGroup", "Effect": "Allow", "Action": ["ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:security-group/*", "Condition": {"StringEquals": {"ec2:ResourceTag/Project": "marketplace-temp"}}},
+    {"Sid": "AbortOwnInstance", "Effect": "Allow", "Action": ["ec2:TerminateInstances"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:instance/*", "Condition": {"StringEquals": {"ec2:ResourceTag/Project": "marketplace-temp"}}},
+    {"Sid": "PassInstanceRole", "Effect": "Allow", "Action": ["iam:PassRole"], "Resource": "arn:aws:iam::ACCOUNT_ID:role/marketplace-instance", "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}},
+    {"Sid": "PassSchedulerRole", "Effect": "Allow", "Action": ["iam:PassRole"], "Resource": "arn:aws:iam::ACCOUNT_ID:role/marketplace-scheduler", "Condition": {"StringEquals": {"iam:PassedToService": "scheduler.amazonaws.com"}}},
+    {"Sid": "TerminationSchedule", "Effect": "Allow", "Action": ["scheduler:CreateSchedule", "scheduler:GetSchedule"], "Resource": "arn:aws:scheduler:us-east-2:ACCOUNT_ID:schedule/marketplace-temp/marketplace-temp-*"},
+    {"Sid": "ReadScheduleGroup", "Effect": "Allow", "Action": ["scheduler:GetScheduleGroup"], "Resource": "arn:aws:scheduler:us-east-2:ACCOUNT_ID:schedule-group/marketplace-temp"},
+    {"Sid": "RunShellDocument", "Effect": "Allow", "Action": ["ssm:SendCommand"], "Resource": "arn:aws:ssm:us-east-2::document/AWS-RunShellScript"},
+    {"Sid": "CommandOwnInstanceOnly", "Effect": "Allow", "Action": ["ssm:SendCommand"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:instance/*", "Condition": {"StringEquals": {"ssm:resourceTag/Project": "marketplace-temp"}}},
+    {"Sid": "OnlyOhio", "Effect": "Deny", "NotAction": ["iam:*", "sts:*"], "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestedRegion": "us-east-2"}}}
+  ]
+}

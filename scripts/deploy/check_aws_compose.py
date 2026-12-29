@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The rendered AWS model: only catalog-service sees credentials, and no container can sidestep the IMDS block."""
-import json, pathlib, subprocess, sys, tempfile
+import json, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/validation"))
@@ -9,7 +9,8 @@ sys.path.insert(0, str(ROOT / "scripts/deploy"))
 from parameters import parameters
 
 MOUNT = "/run/marketplace/aws"
-FILES = ("docker-compose.yml", "docker-compose.prod.yml", "docker-compose.aws.yml")
+FILES = ("docker-compose.yml", "docker-compose.prod.yml", "docker-compose.aws.yml", "docker-compose.proxy.yml")
+EDGE = {"%s-service" % s for s in "auth catalog cart order seller review notification".split()}
 
 
 def problems_in(cfg):
@@ -30,6 +31,34 @@ def problems_in(cfg):
                 problems.append("%s: has the catalog credentials" % name)
         elif [(v["source"], v.get("read_only")) for v in credentials] != [(MOUNT, True)]:
             problems.append("catalog-service: needs exactly the read-only credential directory")
+    return problems
+
+
+def proxy_problems(cfg):
+    """Only the proxy is published; it is unprivileged, holds nothing secret and reaches only the public services."""
+    services = cfg["services"]
+    problems = ["%s: publishes a port" % name for name, s in services.items() if name != "proxy" and s.get("ports")]
+    proxy = services.get("proxy")
+    if not proxy:
+        return problems + ["no proxy"]
+    published = sorted((str(p.get("published")), p.get("target")) for p in proxy.get("ports", []))
+    if published != [("443", 8443), ("80", 8080)]:
+        problems.append("proxy: must publish exactly 443 and 80, not %s" % published)
+    if not re.search(r"@sha256:[0-9a-f]{64}$", proxy.get("image", "")):
+        problems.append("proxy: image not pinned by digest")
+    if (proxy.get("user"), proxy.get("read_only"), proxy.get("cap_drop")) != ("101:101", True, ["ALL"]) or \
+            "no-new-privileges:true" not in (proxy.get("security_opt") or []):
+        problems.append("proxy: must be non-root, read-only, without capabilities or new privileges")
+    if not all(v.get("read_only") for v in proxy.get("volumes", [])):
+        problems.append("proxy: has a writable mount")
+    if proxy.get("restart") != "unless-stopped" or not proxy.get("mem_limit") or \
+            not ((proxy.get("logging") or {}).get("options") or {}).get("max-size"):
+        problems.append("proxy: restart policy, memory limit or log bound missing")
+    if set(proxy.get("networks") or {}) != {"edge"}:
+        problems.append("proxy: must be on the edge network only")
+    on_edge = {name for name, s in services.items() if "edge" in (s.get("networks") or {})}
+    if on_edge != EDGE | {"proxy"}:
+        problems.append("edge network has: %s" % ", ".join(sorted(on_edge)))
     return problems
 
 
@@ -73,7 +102,7 @@ def main():
         sys.exit("compose config failed")
     cfg = json.loads(done.stdout)
     held = secrets_by_service(cfg, values)
-    problems = problems_in(cfg) + distribution_problems(held)
+    problems = problems_in(cfg) + distribution_problems(held) + proxy_problems(cfg)
     # an env_file would hand a container every variable in it, unseen by the check above
     problems += ["%s: uses env_file" % f for f in FILES if "env_file:" in (ROOT / f).read_text()]
     if "--show" in sys.argv:
@@ -81,7 +110,7 @@ def main():
             print("%-22s %2d %s" % (name, len(got), " ".join(sorted(v for v in got if not v.startswith("MYSQL_")))))
     if problems:
         sys.exit("\n".join(problems))
-    print("OK: only catalog-service mounts the credential directory; no host network, privilege or Docker socket; "
+    print("OK: only the proxy is published (443, 80); only catalog-service mounts the credential directory; no host network, privilege or Docker socket; "
           "no service holds another's database password or every secret")
 
 

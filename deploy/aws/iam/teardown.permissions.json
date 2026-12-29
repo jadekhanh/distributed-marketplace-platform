@@ -1,0 +1,12 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Read", "Effect": "Allow", "Action": ["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSecurityGroups", "scheduler:ListSchedules"], "Resource": "*"},
+    {"Sid": "TerminateOwnInstance", "Effect": "Allow", "Action": ["ec2:TerminateInstances"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:instance/*", "Condition": {"StringEquals": {"ec2:ResourceTag/Project": "marketplace-temp"}}},
+    {"Sid": "DeleteOwnGroup", "Effect": "Allow", "Action": ["ec2:DeleteSecurityGroup"], "Resource": "arn:aws:ec2:us-east-2:ACCOUNT_ID:security-group/*", "Condition": {"StringEquals": {"ec2:ResourceTag/Project": "marketplace-temp"}}},
+    {"Sid": "DeleteTerminationSchedule", "Effect": "Allow", "Action": ["scheduler:DeleteSchedule"], "Resource": "arn:aws:scheduler:us-east-2:ACCOUNT_ID:schedule/marketplace-temp/marketplace-temp-*"},
+    {"Sid": "ListDemoObjectVersions", "Effect": "Allow", "Action": ["s3:ListBucketVersions"], "Resource": "arn:aws:s3:::jade-and-plushies-gang-marketplace", "Condition": {"StringLike": {"s3:prefix": "deployment/products/*"}}},
+    {"Sid": "DeleteDemoObjects", "Effect": "Allow", "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"], "Resource": "arn:aws:s3:::jade-and-plushies-gang-marketplace/deployment/products/*"},
+    {"Sid": "OnlyOhio", "Effect": "Deny", "NotAction": ["iam:*", "sts:*"], "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestedRegion": "us-east-2"}}}
+  ]
+}

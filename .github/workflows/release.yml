@@ -13,6 +13,11 @@ concurrency:
   group: release-images
   cancel-in-progress: false
 
+# bash with -e and pipefail: GitHub's default shell ignores a failure before a pipe
+defaults:
+  run:
+    shell: bash
+
 jobs:
   gate:
     name: Verify tag, commit and CI

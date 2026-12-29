@@ -3,7 +3,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file <file> config
 #
 # It removes every published port and every build step; images come from a registry by digest. The only entry
-# point will be the HTTPS reverse proxy (Task 21), which is not part of this file yet.
+# point is the HTTPS reverse proxy, added by docker-compose.proxy.yml.
 # See README, "Production Compose overlay".
 
 x-logging: &logging
@@ -19,10 +19,14 @@ x-app: &app
 x-app-env: &app-env
   SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 30s
   GRAPHIQL_ENABLED: "false"
+  # the schema is not for anonymous callers; nothing in the services depends on introspection
+  SPRING_GRAPHQL_SCHEMA_INTROSPECTION_ENABLED: "false"
 
 x-client-env: &client-env
   SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 30s
   GRAPHIQL_ENABLED: "false"
+  # the schema is not for anonymous callers; nothing in the services depends on introspection
+  SPRING_GRAPHQL_SCHEMA_INTROSPECTION_ENABLED: "false"
   REMOTE_HTTP_CONNECT_TIMEOUT: ${REMOTE_HTTP_CONNECT_TIMEOUT:-2s}
   REMOTE_HTTP_RESPONSE_TIMEOUT: ${REMOTE_HTTP_RESPONSE_TIMEOUT:-5s}
   REMOTE_HTTP_POOL_ACQUIRE_TIMEOUT: ${REMOTE_HTTP_POOL_ACQUIRE_TIMEOUT:-2s}

@@ -41,6 +41,9 @@ spring:
       enabled: ${GRAPHIQL_ENABLED:false}
 server:
   port: ${SERVER_PORT:8084}
+# set by the image from the commit it was built from (Dockerfile); see PlatformQuery
+platform:
+  revision: ${PLATFORM_REVISION:unknown}
 jwt:
   secret: ${JWT_SECRET}
   expiration-ms: ${JWT_EXPIRATION_MS:86400000}

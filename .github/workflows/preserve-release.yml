@@ -1,0 +1,88 @@
+# Keeps Release 2's original image archives past their 7 days: checks which artifact it is, downloads it, checks every
+# digest against the published manifest, uploads the same files again for 90 days (the longest GitHub allows), then
+# downloads that copy and checks it once more. Nothing is rebuilt. Push a tag aws-preserve/<number> before
+# 2027-01-05 07:28 UTC. The copy is as visible as the original: artifacts of a public repository.
+name: Preserve Release 2 archives
+
+on:
+  push:
+    tags: ["aws-preserve/*"]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: preserve
+  cancel-in-progress: false
+
+jobs:
+  preserve:
+    name: Verify and re-upload
+    if: ${{ github.repository == 'jadekhanh/distributed-marketplace-platform' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      MANIFEST: deploy/aws/releases/aws-release-2.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the committed manifest to be the published one
+        run: |
+          gh release download aws-release/2 -R "$GITHUB_REPOSITORY" -p release-manifest.json -D "$RUNNER_TEMP/published"
+          python3 scripts/release/manifest.py same "$MANIFEST" "$RUNNER_TEMP/published/release-manifest.json"
+      - name: Require the original artifact of the publishing run
+        id: source
+        run: python3 scripts/release/preserve.py source "$MANIFEST"
+      - name: Download the originals and require the published digests
+        env:
+          RUN_ID: ${{ steps.source.outputs.run_id }}
+        run: |
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n release-images -D "$RUNNER_TEMP/images"
+          EXPECTED_IMAGES="$(python3 -c 'import json,sys; print(json.dumps({s["name"]: {"digest": s["digest"]} for s in json.load(open(sys.argv[1]))["services"]}))' "$MANIFEST")" \
+            python3 scripts/release/images.py verify "$RUNNER_TEMP/images"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-2-images-preserved
+          path: ${{ runner.temp }}/images/*.oci.tar
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+
+  confirm:
+    name: Verify the preserved copy
+    needs: preserve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MANIFEST: deploy/aws/releases/aws-release-2.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-2-images-preserved
+          path: ${{ runner.temp }}/copy
+      - name: Require the nine published digests in the copy
+        run: |
+          EXPECTED_IMAGES="$(python3 -c 'import json,sys; print(json.dumps({s["name"]: {"digest": s["digest"]} for s in json.load(open(sys.argv[1]))["services"]}))' "$MANIFEST")" \
+            python3 scripts/release/images.py verify "$RUNNER_TEMP/copy"
+          python3 -c 'import json,sys; [print(s["name"], s["digest"]) for s in json.load(open(sys.argv[1]))["services"]]' "$MANIFEST"
+      - name: Record the copy's expiry
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | "\(.name) id \(.id), \(.size_in_bytes) bytes, expires \(.expires_at)"' \
+            | tee -a "$GITHUB_STEP_SUMMARY"

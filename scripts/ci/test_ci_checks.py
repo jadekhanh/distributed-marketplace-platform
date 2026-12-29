@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The CI checks must fail on broken input. Throw-away fixtures only; needs no Maven or Docker."""
-import pathlib, shutil, sys, tempfile, unittest, zipfile
+import os, pathlib, re, shutil, subprocess, sys, tempfile, unittest, zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_artifacts, check_repo, report_tests, require_jobs
@@ -151,6 +151,35 @@ class GateTest(unittest.TestCase):
         for outputs in require_jobs.REQUIRED.values():
             for output in outputs:
                 self.assertIn("\n      %s: ${{ steps." % output, workflow)
+
+
+class FailuresAreNotSuccess(unittest.TestCase):
+    """A failed command must end its script, and its workflow step, as a failure."""
+    ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+    def failing_maven(self, script):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = pathlib.Path(tmp, "mvn")
+            fake.write_text("#!/bin/sh\necho '[INFO] BUILD FAILURE'\nexit 7\n")
+            fake.chmod(0o755)
+            env = {"PATH": "%s:%s" % (tmp, os.environ["PATH"]), "CI_OUT": tmp}
+            return subprocess.run(["bash", str(self.ROOT / "scripts/ci" / script)], env=env, capture_output=True,
+                                  timeout=60).returncode
+
+    def test_a_failed_build_fails_the_ci_scripts(self):
+        for script in ("verify.sh", "jar_smoke.sh"):
+            with self.subTest(script):
+                self.assertEqual(7, self.failing_maven(script))
+
+    def test_every_workflow_step_runs_with_pipefail(self):
+        workflows = sorted((self.ROOT / ".github/workflows").glob("*.yml"))
+        self.assertGreaterEqual(len(workflows), 4)
+        for path in workflows:
+            with self.subTest(path.name):
+                text = path.read_text()
+                self.assertRegex(text, r"(?m)^defaults:\n  run:\n    shell: bash\n")
+                self.assertEqual(1, len(re.findall(r"(?m)^\s+shell:", text)))  # no step or job overrides it
+                self.assertNotRegex(text, r"continue-on-error|set \+e|set \+o pipefail")
 
 
 if __name__ == "__main__":

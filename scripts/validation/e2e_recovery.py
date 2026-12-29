@@ -233,6 +233,19 @@ def invariants():
         len(orders), sorted(orders.values()), stock(C.product))
 
 
+def scenarios():
+    step("0 setup", setup)
+    needs = ["0 setup"]
+    step("F1 broker outage during checkout", broker_outage, needs=needs)
+    step("F2 order-service killed with an unpublished event", restart_with_pending_event, needs=needs)
+    step("F3 cancellation while payment-service is down", cancel_while_payment_is_down, needs=needs)
+    step("F4 declined payment", declined_payment, needs=needs)
+    step("F5 cancellation after confirmation", cancel_after_confirmation, needs=needs)
+    step("F6 duplicate publication", duplicate_publication, needs=["F1 broker outage during checkout"])
+    step("F7 inventory record missing at reservation time", missing_stock_record, needs=needs)
+    step("F8 final invariants", invariants, needs=needs)
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     C.rid = secrets.token_hex(3)
@@ -246,16 +259,7 @@ def main():
         assert C.project.startswith("task09-"), "unexpected project name"
         used = e.apply_image_overrides(os.path.join(C.vdir, "synthetic.env"))
         say("project %s (run id %s); image overrides: %s" % (C.project, C.rid, ", ".join(used) or "none"))
-        step("0 setup", setup)
-        needs = ["0 setup"]
-        step("F1 broker outage during checkout", broker_outage, needs=needs)
-        step("F2 order-service killed with an unpublished event", restart_with_pending_event, needs=needs)
-        step("F3 cancellation while payment-service is down", cancel_while_payment_is_down, needs=needs)
-        step("F4 declined payment", declined_payment, needs=needs)
-        step("F5 cancellation after confirmation", cancel_after_confirmation, needs=needs)
-        step("F6 duplicate publication", duplicate_publication, needs=["F1 broker outage during checkout"])
-        step("F7 inventory record missing at reservation time", missing_stock_record, needs=needs)
-        step("F8 final invariants", invariants, needs=needs)
+        scenarios()
     except (StepFail, KeyboardInterrupt) as ex:
         C.results.append(("harness", "FAIL", str(ex), True))
         say("FAIL harness: %s" % ex)

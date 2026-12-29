@@ -8,7 +8,7 @@ usage: images.py build <directory>     one OCI archive per service, also loaded 
 
 `build` needs: RELEASE_SHA, MAVEN_IMAGE, JRE_IMAGE, SYNTAX_IMAGE and a buildx builder that can export OCI archives.
 """
-import hashlib, io, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, zipfile
+import hashlib, io, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, time, zipfile
 
 from common import DIGEST, PLATFORM, ROOT, SERVICES, SHA, ReleaseError, output, summary
 
@@ -92,6 +92,8 @@ def check_config(service, sha, config):
     if c.get("Entrypoint") != ENTRYPOINT or c.get("Cmd"):
         problems.append("unexpected entrypoint or command")
     env = dict(e.split("=", 1) for e in c.get("Env") or [])
+    if env.get("PLATFORM_REVISION") != sha:
+        problems.append("PLATFORM_REVISION is not the released commit")
     if not env.get("JAVA_VERSION", "").startswith("jdk-21"):
         problems.append("Java runtime is '%s', not 21" % env.get("JAVA_VERSION", "unknown"))
     problems += ["environment variable %s baked into the image" % n for n in sorted(env)
@@ -144,6 +146,16 @@ def check_image(service, sha, image, root=ROOT, broker=None):
     return problems + check_jar_content(jar, start_class(service, root))
 
 
+def layer_report(directory):
+    """How much the nine images share: layers are stored and pulled once, however many images use them."""
+    sizes, listed = {}, 0
+    for service in SERVICES:
+        for data in read_archive(archive_path(directory, service))["layers"]:
+            sizes[hashlib.sha256(data).hexdigest()] = len(data)
+            listed += len(data)
+    return {"uniqueLayers": len(sizes), "uniqueBytes": sum(sizes.values()), "sumOverImagesBytes": listed}
+
+
 def check_set(names):
     """Exactly the nine services, each once."""
     problems = ["duplicate service: %s" % n for n in sorted({n for n in names if names.count(n) > 1})]
@@ -165,9 +177,11 @@ def build(directory):
     # one after another on one builder: the Maven cache mount is filled once and reused
     for service in SERVICES:
         print("::group::" + service, flush=True)
+        started = time.monotonic()
         subprocess.run(
             ["docker", "buildx", "build", "--platform", PLATFORM, "--provenance=false", "--sbom=false",
              "--build-arg", "SERVICE_MODULE=" + service,
+             "--build-arg", "REVISION=" + sha,
              "--build-arg", "BUILDKIT_SYNTAX=" + os.environ["SYNTAX_IMAGE"],
              "--build-arg", "MAVEN_IMAGE=" + os.environ["MAVEN_IMAGE"],
              "--build-arg", "JRE_IMAGE=" + os.environ["JRE_IMAGE"],
@@ -175,6 +189,7 @@ def build(directory):
              "--output", "type=oci,dest=%s" % archive_path(directory, service),
              "--output", "type=docker,name=release/%s:latest" % service, str(ROOT)], check=True)
         print("::endgroup::", flush=True)
+        print("built %s in %.0f s" % (service, time.monotonic() - started), flush=True)
 
 
 def inspect(directory):
@@ -193,6 +208,10 @@ def inspect(directory):
     if problems:
         raise ReleaseError("image validation failed:\n - " + "\n - ".join(problems))
     output("images", json.dumps(result, sort_keys=True, separators=(",", ":")))
+    layers = layer_report(directory)
+    summary("Layers: %(uniqueLayers)d unique, %(uniqueBytes)d bytes to download; %(sumOverImagesBytes)d bytes "
+            "counted per image" % layers)
+    print("layers: %s" % json.dumps(layers))
     summary("Validated %d images\n\n| service | digest |\n|---|---|\n%s" % (
         len(result), "\n".join("| %s | `%s` |" % (s, result[s]["digest"]) for s in SERVICES)))
     print("OK: %d images, %s, non-root, Java 21, JAR contents verified" % (len(result), PLATFORM))

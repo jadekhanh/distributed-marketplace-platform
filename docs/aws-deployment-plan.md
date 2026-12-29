@@ -1,6 +1,6 @@
 # AWS deployment plan
 
-> **Status (2026-12-29): Release 1 published, nothing deployed.** See the table below for what is real.
+> **Status (2026-12-29): Releases 1 and 2 published, nothing deployed.** See the table below for what is real.
 > This is a temporary educational portfolio deployment, not a continuously hosted production application.
 
 | Item | State |
@@ -8,7 +8,8 @@
 | Application, production Compose overlay, CI | implemented; CI **GitHub-verified** (484 tests on `8f4ea69`) |
 | GitHub OIDC provider, publishing role and boundary, nine ECR repositories | **provisioned and verified in AWS** |
 | Release 1: `aws-release/1`, commit `8f4ea69` | **published and verified** (section 10.1); has known OS vulnerabilities (section 12.1) |
-| Release 2 changes: OS and Java dependency updates, private S3 images | **implemented and verified locally; Release 2 pending**: no tag, not built by the release workflow or scanned in ECR |
+| Release 2: `aws-release/2`, commit `00b3c27` | **published and verified** (section 10.1); ECR OS findings 0 critical, 0 high, 9 medium, 1 low |
+| EC2 host, network, provisioning and teardown ([infrastructure](aws-ec2-infrastructure.md)) | **implemented, tested offline**; Ohio inventory read; nothing created |
 | Runtime infrastructure: IAM policy files, credential renewal, Parameter Store scripts, AWS Compose overlay | **prepared locally** ([runtime access](aws-runtime-access.md)); nothing created in AWS |
 | Outstanding security findings | 19 Java library matches (9 critical), **not accepted** by the owner (section 12.1) |
 | Full-stack rehearsal, EC2, S3 access from AWS, HTTPS, deployment, teardown | **proposed**; nothing exists |
@@ -168,11 +169,11 @@ The proxy allows an explicit list and returns 404 for everything else:
 | `/notification/graphql` | `notification-service:8087/graphql` |
 
 `inventory` and `payment` have no route; they are demonstrated through the order saga. `/internal/**`, `/actuator/**` and `/graphiql` are never routed.
-Use exact-match locations, not prefixes. Add per-IP rate limits (stricter on auth), a request body limit (the upload default is 1 MB), and TLS.
-nginx with certbot is suggested because rate limiting is built in; Caddy is an alternative with simpler TLS.
-
-TLS uses a Let's Encrypt [certificate for the instance's IP address](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability.html) (valid about six days), since no domain is bought.
-Client tooling support is **unverified**: rehearse against the staging service first.
+Implemented in Task 21 with nginx: exact-match POST-only routes, per-address rate limits, body limits, TLS and safe
+logging, described in [aws-https-proxy.md](aws-https-proxy.md). TLS uses a Let's Encrypt
+[certificate for the instance's IP address](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability.html)
+(160 hours), since no domain is bought; a private CA with explicit client trust is the fallback. Issuance has **not** been
+tried: rehearse against staging on the instance first.
 
 ### 4.2 Credential isolation on a shared host
 
@@ -190,7 +191,7 @@ Secrets remain visible to anyone with Docker access on the host. Values are neve
 
 ### 4.4 Runtime rules
 
-- `docker-compose.prod.yml` (prepared, never started): images by digest, no builds, no published ports. The proxy is added in Task 21.
+- `docker-compose.prod.yml` (prepared, never started): images by digest, no builds, no published ports. `docker-compose.proxy.yml` (Task 21) adds the proxy, the only published ports.
 - Named volumes for MySQL and Kafka on the EBS volume.
 - Current memory limits, log rotation (`max-size=10m`, `max-file=5`), Kafka retention limits and a non-persistent Redis cache.
 - Staggered start in dependency order: MySQL, Kafka, Redis, topic init; then auth, inventory, payment, notification; then seller, catalog;
@@ -215,12 +216,14 @@ the host writes its deadline to disk at first boot, and the schedule is an `at(l
 If the schedule cannot be created, terminate at once. Do not stop and start the instance.
 The scheduler needs its own role, to be created by the owner before launch.
 
+Implemented in Task 20: [aws-ec2-infrastructure.md](aws-ec2-infrastructure.md), which also covers the failure cases.
+
 ## 5. Network exposure matrix
 
 | Endpoint | Internet | Compose network | Host | Notes |
 |---|---|---|---|---|
-| Proxy 443 | yes | — | yes | only application entry point |
-| Proxy 80 | yes | — | yes | redirect and ACME challenge only |
+| Proxy 443 | the owner's `/32` | — | yes | only application entry point |
+| Proxy 80 | only while a certificate is issued | — | yes | ACME challenge files only, no redirect |
 | SSH 22 | **no** | — | SSM Session Manager instead | no key pair |
 | Services 8080–8088 | **no** | yes | no published ports | proxy and peers only |
 | MySQL 3306, Kafka, Redis 6379 | **no** | yes | no published ports | |
@@ -294,10 +297,10 @@ Not included: tax. **ECR keeps billing (about $0.40 a month at 4 GB) until the i
 
 | Resource | State | At teardown |
 |---|---|---|
-| Nine ECR repositories and their images | exist, empty | delete |
+| Nine ECR repositories and their images | exist, two releases each | delete at final cleanup only |
 | GitHub OIDC provider, `marketplace-gha-publish`, `marketplace-publish-boundary` | exist | delete |
 | Identity Center permission set `MarketplaceFoundation` | exists, unassigned | delete |
-| Instance, deploy, S3 and scheduler roles | not created | delete |
+| Instance, image and scheduler roles; owner permission sets | not created | delete |
 | EC2 instance and EBS volume, security group, schedule | not created | delete |
 | Parameters under `/marketplace/*` | not created | delete |
 | Objects under `deployment/products/` | not created | delete |
@@ -312,8 +315,8 @@ Classes: **1** must fix before deployment, **2** must validate on AWS, **3** acc
 |---|---|---|---|
 | 1 | Kafka persistence | done locally | Named volume; recreation tested. Still verify across an EC2 reboot (**2**) |
 | 2 | HTTP timeouts | done locally | Bounded and configurable; no retries. Values are untuned (**2**) |
-| 3 | Production Compose overlay | started on a runner | All twelve containers healthy in the Release 1 build. Boot ordering is still open (**1**, Task 22) |
-| 4 | No HTTPS proxy, route allow-list or rate limiting | **1** | Task 21 |
+| 3 | Production Compose overlay | started on a runner | All twelve containers healthy in the Release 1 build. Ordered start is implemented (`stack.py`); it has not run on the full stack or after a reboot |
+| 4 | HTTPS proxy, route allow-list and rate limiting | **1** | implemented and tested locally (Task 21); certificate issuance and real services not yet tried |
 | 5 | Per-container AWS credential isolation | prepared locally (**2**) | [Runtime access](aws-runtime-access.md); the instance profile, IMDS block and S3 signatures need the real instance |
 | 6 | Images are not readable from a private bucket | **1** | Code done (section 2.4); role, credentials and a real read remain (Task 19B) |
 | 7 | Unexplained staged E2E failures and MySQL container stop | **2** | Causes unknown. Capture container state, events, OOM flags and host metrics from the first run |
@@ -364,9 +367,9 @@ timeout values under real load, and all nine services running together.
 | 18 | image publishing (10.1) | workflow implemented; done when two releases have nine verified digests each |
 | — | full-stack ARM64 rehearsal (10.2) | **required before EC2 launch** |
 | 19 | S3 prefix, presigned reads, secrets, image role | policy denies access outside `deployment/products/`; presigned reads work |
-| 20 | network and EC2: IMDSv2, SSM, volume, safeguards | SSM works, no port 22, containers cannot reach metadata, both deadlines tested |
-| 21 | HTTPS proxy, certificate, allow-list, limits | allowed routes answer; internal, actuator and unknown paths return 404 |
-| 22 | deploy and rollback automation | health-gated deploy and rollback rehearsed |
+| 20 | network and EC2: IMDSv2, SSM, volume, safeguards | code and policies tested offline; **open**: SSM, metadata block and both deadlines on a real instance |
+| 21 | HTTPS proxy, certificate, allow-list, limits | implemented, tested with stand-in upstreams; **open**: real services, real certificate |
+| 22 | deploy and rollback automation, Release 3, rehearsal tooling | implemented (22A, [automation](aws-deployment-automation.md)); **open**: publish Release 3, run the rehearsal (22B) |
 | 23 | the live window: validation, rollback demonstration, evidence | within the 2-hour limit |
 | 24 | teardown and cost verification | resources removed, billing checked days later, sanitized evidence in README |
 
@@ -424,7 +427,9 @@ The build needs an estimated 9 GB of disk and stops early below 12 GB free; a st
 and basic scanning covers operating system packages only.
 `order-service` packages an inactive `application-dev.yml` that names the bucket.
 
-### 10.2 Full-stack rehearsal (proposed, before any EC2 launch)
+**Release 2** (2026-12-29): tag `aws-release/2`, commit `00b3c27`, run 52471542897, approved and published; nine of nine digests match. 2.13 GB compressed. ECR basic scan, identical in all nine images: 10 distinct CVEs (9 medium, 1 low) against 73 in Release 1; none new. The Java findings of section 12.1 are unaffected.
+
+### 10.2 Full-stack rehearsal (implemented as `rehearsal.yml`, not yet run; required before any EC2 launch)
 
 A separate workflow on `ubuntu-24.04-arm` with **no AWS credentials**, so the publishing role needs no new permission and nothing pulls from ECR:
 
@@ -467,7 +472,7 @@ No lifecycle policy removes images; both demonstration releases stay until teard
 - No SSH, no long-lived AWS keys, MFA on the human account.
 - Separate publish, deploy, instance and image roles with resource-scoped policies. SSM command permission is effectively root on the instance: restrict it to the tagged instance and a protected GitHub environment.
 - Encrypted EBS volume; S3 Block Public Access stays on.
-- Public self-registration and GraphQL introspection are open. No query depth or complexity limit was identified. Short demo windows and proxy rate limits reduce exposure.
+- Public self-registration is open. Introspection is off in the production overlay. No query depth or complexity limit was identified; aliased operations pass the per-request limits. The `/32` rule and short windows reduce exposure.
 - Use synthetic data only.
 
 ### 12.1 Release 1 image findings and remediation
@@ -476,7 +481,7 @@ ECR basic scan (operating system packages only), identical in all nine images: 1
 All come from the base image, Ubuntu 26.04 in `eclipse-temurin:21-jre`, whose newest tag was still the pinned digest on 2026-12-29.
 Ubuntu had released a fix for both critical ([USN-9884-1](https://ubuntu.com/security/notices/USN-9884-1), `perl-base`) and all 33 high ones; some medium and low ones had none yet.
 
-**Remediation (implemented; needs a Release 2 ECR scan to confirm):** the runtime stage installs Ubuntu updates from the snapshot service at a fixed timestamp.
+**Remediation (confirmed by the Release 2 ECR scan, section 10.1):** the runtime stage installs Ubuntu updates from the snapshot service at a fixed timestamp.
 Checked locally on a rebuilt `catalog-service` image with Grype 0.124.0, which rates many of these lower than ECR does: OS advisories fell from 117 (base image) to 53,
 both critical CVEs are gone, and no critical or high OS finding remains. The two left with a listed fix (one medium, one low) are reported against `coreutils`; not investigated.
 The image ran as UID 10001 on Java 21, reported ready against a throwaway MySQL, and verified an HTTPS certificate.
@@ -509,8 +514,8 @@ it is not a test and not proof.
 | `log4j-api` 2.24.3 (1 medium) | invalid JSON for non-finite numbers | only the bridge to Logback; no `MapMessage` JSON | none needed | 2.25.5, a minor upgrade not approved |
 
 "Not used" comes from reading the advisories and searching the code and configuration; it is not a test or proof.
-The proxy, its allow-list and limits do not exist yet. **Internet exposure stays blocked** until these are removed or the
-owner accepts them in writing.
+The proxy, its allow-list and limits (Task 21) fix none of these. **Internet exposure stays blocked** until these are
+removed or the owner accepts them in writing.
 
 **Proposed CI step (not implemented).** In the `verify` job, after the JARs are built: download a pinned Grype release, check its SHA-256
 (linux arm64 0.124.0: `aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145`), scan the nine JARs, put new and known findings with the database date

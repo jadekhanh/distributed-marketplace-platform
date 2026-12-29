@@ -17,6 +17,11 @@ concurrency:
   # superseded runs are cancelled, except on main: every commit there needs its own result to be publishable
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# bash with -e and pipefail: GitHub's default shell ignores a failure before a pipe
+defaults:
+  run:
+    shell: bash
+
 jobs:
   static:
     name: Static checks
@@ -56,6 +61,7 @@ jobs:
         run: |
           python3 scripts/validation/check_prod_compose.py
           python3 scripts/deploy/check_aws_compose.py
+          python3 scripts/deploy/test_proxy.py
           echo "passed=true" >>"$GITHUB_OUTPUT"
 
   secrets:

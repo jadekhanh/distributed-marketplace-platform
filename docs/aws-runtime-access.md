@@ -79,7 +79,7 @@ catalog-service only and sets `AWS_SHARED_CREDENTIALS_FILE`.
 - **URL lifetime:** 10 minutes, or less if the signing credentials expire first.
 - One hour is the maximum, because the instance role assuming another role is role chaining.
 
-### Blocking IMDS for containers (to be applied in Task 22)
+### Blocking IMDS for containers (applied by the host's first-boot script, [infrastructure](aws-ec2-infrastructure.md))
 
 1. Launch with IMDSv2 required, **hop limit 1**, IPv6 metadata endpoint off.
 2. Second layer on the host: `iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP`.

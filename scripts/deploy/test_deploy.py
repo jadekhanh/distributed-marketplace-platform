@@ -7,7 +7,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import check_aws_compose, common, provision_parameters, refresh_credentials, render_env
-from parameters import PREFIX, parameters
+from parameters import PREFIX, REGION, parameters
+# CI runs this file, so it brings in the infrastructure tests too
+from test_infra import HostGuard, NewPolicies, Provisioning, Teardown  # noqa: E402,F401
+from test_certificate import HostCertificate, PortEighty, ProxyModel  # noqa: E402,F401
+from test_stack import DemoData, Deploying, FromTheOwner, Marker, Migrations, OnTheHost, Rehearsing  # noqa: E402,F401
 
 
 def policy(name):
@@ -18,7 +22,33 @@ def listed(value):
     return value if isinstance(value, list) else [value]
 
 
+def released():
+    """Region and repository names as the release scripts write them into a manifest. A separate process, because
+    scripts/release has its own `common` module."""
+    code = ("import json, manifest; from common import SERVICES; "
+            "m = manifest.create('aws-release/1', 'a' * 40, {s: 'sha256:%064x' % i for i, s in enumerate(SERVICES)}, "
+            "(1, 1), (2, 1)); print(json.dumps([m['region'], [s['repository'] for s in m['services']]]))")
+    done = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT / "scripts/release",
+                          check=True, capture_output=True, text=True)
+    return json.loads(done.stdout)
+
+
+PULL = {"ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"}
+
+
 class Policies(unittest.TestCase):
+    def test_instance_pulls_exactly_the_released_repositories_and_cannot_change_them(self):
+        region, repositories = released()
+        self.assertEqual(REGION, region)
+        statements = policy("instance-role.permissions")
+        ecr = [(s, a) for s in statements for a in listed(s["Action"]) if a.startswith("ecr:")]
+        self.assertEqual(PULL | {"ecr:GetAuthorizationToken"}, {a for _, a in ecr})  # no push, delete or wildcard
+        (pull,) = [s for s in statements if PULL & set(listed(s["Action"]))]
+        self.assertEqual(("Allow", PULL), (pull["Effect"], set(pull["Action"])))
+        self.assertEqual(["arn:aws:ecr:%s:ACCOUNT_ID:repository/%s" % (region, name) for name in repositories],
+                         pull["Resource"])
+        self.assertEqual(9, len(set(pull["Resource"])))
+
     def test_image_role_can_only_put_and_get_under_the_prefix(self):
         statements = policy("catalog-images-role.permissions")
         self.assertEqual(1, len(statements))

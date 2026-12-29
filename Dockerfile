@@ -43,9 +43,8 @@ RUN --mount=type=cache,target=/root/.m2/repository,id=marketplace-m2 \
 # -------------------------------------------------------------- runtime stage
 FROM ${JRE_IMAGE} AS runtime
 
-ARG SERVICE_MODULE=order-service
-LABEL org.opencontainers.image.title="${SERVICE_MODULE}" \
-      org.opencontainers.image.description="Distributed marketplace platform service"
+# Nothing that differs between services or commits may be declared before the two RUN steps below: the nine images
+# then share those layers, so they are built, stored and downloaded once (scripts/release/test_release.py checks).
 
 # Ubuntu security updates that the pinned base image does not have yet. The packages come from the Ubuntu
 # snapshot service as of one moment, so a rebuild of a commit installs the same versions.
@@ -65,6 +64,11 @@ RUN export DEBIAN_FRONTEND=noninteractive \
 RUN groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin app
 
+# from here on the images differ
+ARG SERVICE_MODULE=order-service
+LABEL org.opencontainers.image.title="${SERVICE_MODULE}" \
+      org.opencontainers.image.description="Distributed marketplace platform service"
+
 WORKDIR /app
 # Read-only for the application user (owned by root).
 COPY --from=build /out/app.jar /app/app.jar
@@ -76,6 +80,11 @@ COPY --from=build /out/app.jar /app/app.jar
 # limit would silently switch to G1, measured at +110-150 MiB per service for no benefit at this size.
 # The launcher reads this variable itself, so the entrypoint needs no shell.
 ENV JDK_JAVA_OPTIONS="-XX:MaxRAMPercentage=50 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+
+# The commit this image was built from, for catalog-service's platformRelease query. The release build passes it and
+# refuses an image that reports anything else; what is deployed is identified by image digest, not by this.
+ARG REVISION=unknown
+ENV PLATFORM_REVISION="${REVISION}"
 
 USER 10001:10001
 

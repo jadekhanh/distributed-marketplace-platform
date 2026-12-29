@@ -18,15 +18,15 @@
         "ecr:GetDownloadUrlForLayer"
       ],
       "Resource": [
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/auth",
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/cart",
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/catalog",
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/inventory",
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/notification",
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/order",
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/payment",
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/review",
-        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/seller"
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/auth-service",
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/cart-service",
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/catalog-service",
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/inventory-service",
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/notification-service",
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/order-service",
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/payment-service",
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/review-service",
+        "arn:aws:ecr:us-east-2:ACCOUNT_ID:repository/marketplace/seller-service"
       ]
     },
     {
