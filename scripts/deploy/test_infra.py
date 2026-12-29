@@ -119,9 +119,9 @@ class FakeAWS:
         return [c for c in self.calls if c[1] == operation]
 
 
-def apply(aws, record=None, now=None, cidr=CIDR, az="us-east-2a"):
+def apply(aws, record=None, now=None, cidr=CIDR, az="us-east-2a", access="public"):
     record = {} if record is None else record
-    args = argparse.Namespace(run_id=RUN, account_id=ACCOUNT, allow_cidr=cidr, az=az)
+    args = argparse.Namespace(run_id=RUN, account_id=ACCOUNT, allow_cidr=cidr, az=az, access=access)
     with contextlib.redirect_stderr(io.StringIO()) as errors:
         try:
             provision.apply(aws, args, record, lambda: None, quiet, now or (lambda: LAUNCH + minutes(1)))
@@ -358,6 +358,22 @@ class Teardown(unittest.TestCase):
     def run_window(self, aws, record, apply_it):
         with contextlib.redirect_stdout(io.StringIO()):
             teardown.window(aws, RUN, record, lambda: None, apply_it)
+
+    def test_a_hung_command_holding_the_run_does_not_block_teardown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with cloud.run_record(tmp, RUN) as (record, save):
+                record["instance"] = "i-1"
+                save()
+                with self.assertRaisesRegex(DeployError, "another command"):
+                    with cloud.run_record(tmp, RUN):
+                        pass
+                with contextlib.redirect_stderr(io.StringIO()) as warned, \
+                        cloud.run_record(tmp, RUN, even_if_busy=True) as (other, write):
+                    other["instance"] = "changed"
+                    write()
+                self.assertIn("WARNING", warned.getvalue())
+            with cloud.run_record(tmp, RUN) as (record, _):
+                self.assertEqual("i-1", record["instance"])  # the holder's record was not overwritten
 
     def test_dry_run_changes_nothing(self):
         aws, record = self.world()

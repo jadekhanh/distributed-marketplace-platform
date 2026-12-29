@@ -6,6 +6,8 @@ The demonstration's synthetic business data, through the public HTTPS routes onl
   demo.py verify --ip A --state FILE [--cafile ca.pem]   after a release change: all of it is still there and behaves
   demo.py order  --ip A --state FILE [--cafile ca.pem]   one more confirmed order on the release now running
 
+Through a Session Manager tunnel (tunnel.py): --ip 127.0.0.1 --port 8443 --cafile the file it saved.
+
 The certificate is always verified. The state file (mode 600, keep it outside the repository) holds the synthetic
 accounts' passwords. No token, password or presigned URL is printed.
 """
@@ -200,11 +202,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", choices=("create", "verify", "order"))
     p.add_argument("--ip", required=True)
+    p.add_argument("--port", type=int, default=443)
     p.add_argument("--state", required=True)
     p.add_argument("--cafile")
     a = p.parse_args(argv)
     path = pathlib.Path(a.state).expanduser().resolve()
-    demo = Demo(lambda url, body, headers: stacks.call(a.ip, url, body, headers, cafile=a.cafile, connect=a.ip))
+    demo = Demo(lambda url, body, headers: stacks.call(a.ip, url, body, headers, cafile=a.cafile, port=a.port,
+                                                        connect=a.ip))
     try:
         require(not str(path).startswith(str(pathlib.Path(__file__).resolve().parents[2]) + os.sep),
                 "keep the state file outside the repository")

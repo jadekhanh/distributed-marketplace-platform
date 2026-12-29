@@ -4,8 +4,11 @@ Owner side: launch the one demonstration instance.
 
   provision.py plan                                  offline: a new run ID and what would be created
   provision.py check  --profile P --account-id N     read-only preconditions
-  provision.py apply  --profile P --account-id N --run-id R --allow-cidr A/32 --apply
+  provision.py apply  --profile P --account-id N --run-id R --apply
+  provision.py apply  --profile P --account-id N --run-id R --access public --allow-cidr A/32 --apply
 
+The default, `tunnel`, opens nothing: the application is reached only through Session Manager (tunnel.py). Public
+ingress happens only with `--access public`.
 `apply` creates a security group, the instance and the termination schedule. Anything that goes wrong after the
 launch terminates the instance. Run it again with the same run ID to resume; it cannot launch a second one.
 """
@@ -14,7 +17,7 @@ import argparse, datetime, json, os, secrets, signal, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import infra
 from cloud import Cloud, run_record, verify_account
-from common import DeployError
+from common import DeployError, access_mode
 from parameters import REGION
 
 LIVE = ["pending", "running", "shutting-down", "stopping", "stopped"]
@@ -83,7 +86,8 @@ def security_group(cloud, run_id, vpc_id, cidr):
          "InvalidPermission.NotFound")
     for p in infra.EGRESS:
         rule("authorize-security-group-egress", [p], "InvalidPermission.Duplicate")
-    rule("authorize-security-group-ingress", infra.ingress(cidr), "InvalidPermission.Duplicate")
+    if infra.ingress(cidr):
+        rule("authorize-security-group-ingress", infra.ingress(cidr), "InvalidPermission.Duplicate")
     (group,) = find()
     problems = infra.ingress_problems(group.get("IpPermissions", []), cidr)
     if problems:
@@ -174,7 +178,13 @@ def verify_host_guard(cloud, instance_id, launched, sleep=time.sleep, attempts=6
 
 def apply(cloud, args, record, save, sleep=time.sleep, clock=None):
     now = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
-    cidr = infra.owner_cidr(args.allow_cidr)
+    access = access_mode(args.access)
+    if record.get("access", access) != access:
+        raise DeployError("this run was started with --access %s; start a new run to change it" % record["access"])
+    if access == "tunnel" and args.allow_cidr:
+        raise DeployError("a tunnel run opens nothing: leave out --allow-cidr, or ask for --access public")
+    cidr = None if access == "tunnel" else infra.owner_cidr(args.allow_cidr)
+    record["access"] = access
     zone = record.setdefault("zone", args.az)
     if zone != args.az:
         raise DeployError("this run belongs to %s; start a new run to use another zone" % zone)
@@ -234,6 +244,7 @@ def main(argv=None):
     p.add_argument("--az", default=REGION + "a", choices=[REGION + z for z in "abc"])
     p.add_argument("--run-id")
     p.add_argument("--allow-cidr")
+    p.add_argument("--access", choices=("tunnel", "public"), default="tunnel")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--state-dir", default="~/.marketplace-runs")
     a = p.parse_args(argv)
@@ -243,7 +254,8 @@ def main(argv=None):
         if a.action == "plan" or (a.action == "apply" and not a.apply):
             run_id = a.run_id or new_run_id()
             example = infra.launch_request(run_id, a.az, "<default subnet>", "<new security group>")
-            print(json.dumps({"runId": run_id, "securityGroup": {"ingress": "tcp 443 from <your address>/32",
+            opened = "none" if a.access == "tunnel" else "tcp 443 from <your address>/32"
+            print(json.dumps({"runId": run_id, "access": a.access, "securityGroup": {"ingress": opened,
                               "egress": "tcp 443 and 80"}, "instance": example,
                               "schedule": "terminate at launch + 115 minutes"}, indent=1))
             print("plan only: nothing was called and nothing was created")
@@ -258,8 +270,8 @@ def main(argv=None):
             _, problems = preflight(cloud, a.run_id or "none", a.az)
             print("\n".join("NOT MET: " + x for x in problems) or "all preconditions met")
             sys.exit(1 if problems else 0)
-        if not a.run_id or not a.allow_cidr:
-            raise DeployError("apply needs --run-id (from plan) and --allow-cidr")
+        if not a.run_id or (a.access == "public" and not a.allow_cidr):
+            raise DeployError("apply needs --run-id (from plan); --access public also needs --allow-cidr")
         with run_record(a.state_dir, a.run_id) as (record, save):
             apply(cloud, a, record, save)
             print(json.dumps(record["deadlines"], indent=1))

@@ -6,6 +6,15 @@ class DeployError(Exception):
     pass
 
 
+def access_mode(value):
+    """How a run is reached. Saying nothing means the private tunnel: public ingress has to be asked for by name."""
+    if value is None:
+        return "tunnel"
+    if value in ("tunnel", "public"):
+        return value
+    raise DeployError("unknown access mode: it is 'tunnel' or 'public'")
+
+
 def aws(*args, profile=None, timeout=60):
     """Returns the parsed JSON answer. On failure only the AWS error code is reported, never the output."""
     command = ["aws", *args, "--output", "json"] + (["--profile", profile] if profile else [])

@@ -44,6 +44,8 @@ def proxy_problems(cfg):
     published = sorted((str(p.get("published")), p.get("target")) for p in proxy.get("ports", []))
     if published != [("443", 8443), ("80", 8080)]:
         problems.append("proxy: must publish exactly 443 and 80, not %s" % published)
+    if any(p.get("host_ip") != "127.0.0.1" for p in proxy.get("ports", [])):
+        problems.append("proxy: must listen on loopback unless a deployment asks otherwise")
     if not re.search(r"@sha256:[0-9a-f]{64}$", proxy.get("image", "")):
         problems.append("proxy: image not pinned by digest")
     if (proxy.get("user"), proxy.get("read_only"), proxy.get("cap_drop")) != ("101:101", True, ["ALL"]) or \
@@ -110,7 +112,7 @@ def main():
             print("%-22s %2d %s" % (name, len(got), " ".join(sorted(v for v in got if not v.startswith("MYSQL_")))))
     if problems:
         sys.exit("\n".join(problems))
-    print("OK: only the proxy is published (443, 80); only catalog-service mounts the credential directory; no host network, privilege or Docker socket; "
+    print("OK: only the proxy is published (443, 80, loopback by default); only catalog-service mounts the credential directory; no host network, privilege or Docker socket; "
           "no service holds another's database password or every secret")
 
 

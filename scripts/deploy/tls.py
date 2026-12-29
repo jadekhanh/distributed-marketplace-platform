@@ -18,6 +18,7 @@ from common import DeployError, write_private
 TLS = pathlib.Path("/etc/marketplace/tls")
 ACME = pathlib.Path("/var/lib/marketplace/acme")
 LETSENCRYPT = pathlib.Path("/etc/marketplace/letsencrypt")
+ACCESS = pathlib.Path("/etc/marketplace/access")  # written by host.py on every deployment
 PROXY_GID = 101
 CERTBOT = "certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc"
 
@@ -110,7 +111,14 @@ def verify(ip, cafile=None, connect=("127.0.0.1", 443), attempts=10, sleep=time.
             sleep(1)
 
 
+def require_public():
+    """No Certbot and no request to Let's Encrypt unless this host was deployed with --access public."""
+    if not ACCESS.exists() or ACCESS.read_text().strip() != "public":
+        raise DeployError("this host is not a public-access deployment: no certificate is requested")
+
+
 def issue(ip, staging):
+    require_public()
     for directory in (ACME, LETSENCRYPT):
         directory.mkdir(parents=True, exist_ok=True)
     os.chmod(LETSENCRYPT, 0o700)

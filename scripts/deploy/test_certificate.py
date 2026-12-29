@@ -112,7 +112,8 @@ class HostCertificate(unittest.TestCase):
             live.mkdir(parents=True)
             for name in ("fullchain.pem", "privkey.pem", "cert.pem"):
                 (live / name).write_text("synthetic")
-            with mock.patch.multiple(tls, ACME=base / "acme", LETSENCRYPT=base / "le", run=run), \
+            (base / "access").write_text("public\n")
+            with mock.patch.multiple(tls, ACME=base / "acme", LETSENCRYPT=base / "le", ACCESS=base / "access", run=run), \
                     mock.patch.object(tls, "install") as install, mock.patch.object(tls, "reload_proxy") as reload, \
                     mock.patch.object(tls, "verify", return_value="later"):
                 try:
@@ -141,7 +142,8 @@ def model():
     proxy = {"image": "n@sha256:" + "a" * 64, "user": "101:101", "read_only": True, "cap_drop": ["ALL"],
              "security_opt": ["no-new-privileges:true"], "volumes": [{"read_only": True}], "restart": "unless-stopped",
              "mem_limit": "1", "logging": {"options": {"max-size": "1m"}}, "networks": {"edge": None},
-             "ports": [{"published": "443", "target": 8443}, {"published": "80", "target": 8080}]}
+             "ports": [{"published": "443", "target": 8443, "host_ip": "127.0.0.1"},
+                       {"published": "80", "target": 8080, "host_ip": "127.0.0.1"}]}
     services = {name: {"networks": {"default": None, "edge": None}} for name in check_aws_compose.EDGE}
     return {"services": dict(services, proxy=proxy, **{"inventory-service": {"networks": {"default": None}}})}
 
@@ -152,6 +154,7 @@ class ProxyModel(unittest.TestCase):
         departures = {
             "publishes": lambda s: s["inventory-service"].update(ports=[{}]),
             "exactly": lambda s: s["proxy"]["ports"].append({"published": "8081", "target": 8081}),
+            "loopback": lambda s: s["proxy"]["ports"][0].update(host_ip="0.0.0.0"),
             "digest": lambda s: s["proxy"].update(image="nginx:latest"),
             "non-root": lambda s: s["proxy"].update(user="0"),
             "writable": lambda s: s["proxy"]["volumes"].append({"source": "/var/run/docker.sock"}),

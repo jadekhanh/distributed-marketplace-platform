@@ -2,14 +2,18 @@
 """
 CI runners only: the whole demonstration without AWS, with the deployment code the instance runs (deploy/stack.py).
 
-  deploy the baseline release -> HTTPS through nginx with a temporary CA -> checkout, demo data with an image
+  prepare the host as a tunnel deployment does (host_stage.py, stand-in AWS CLI) -> deploy the baseline release ->
+  HTTPS through nginx on loopback with the private CA -> checkout, demo data with an image
   (SIMULATED S3), recovery scenarios F1-F8 -> upgrade -> check identity and data -> roll back -> check them again -> remove everything
 
   rehearse.py --registry localhost:5000 --baseline M2.json --upgrade M3.json --out DIR
 
-Credentials are random and discarded with the runner. The registry must already hold both releases (load_images.py).
+After each release change the live host checks run against the real containers. A failed check does not stop the other
+scenarios; it fails the rehearsal at the end. Credentials are synthetic and discarded with the runner. The registry
+must already hold both releases (load_images.py). Needs sudo.
 """
-import argparse, datetime, http.client, json, os, pathlib, re, secrets, shutil, subprocess, sys, tempfile, threading
+import argparse, datetime, hashlib, http.client, json, os, pathlib, re, secrets, shutil, subprocess, sys, tempfile
+import threading
 import time, types, urllib.parse
 from unittest import mock
 
@@ -17,14 +21,20 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent / "deploy"))
 sys.path.insert(0, str(HERE.parent / "validation"))
-import deadline, demo, host, render_env, stack as stacks, tls  # noqa: E402
+import deadline, demo, host, stack as stacks  # noqa: E402
 import e2e_checkout as e2e, e2e_recovery as recovery  # noqa: E402
 from common import DeployError, write_private  # noqa: E402
-from parameters import parameters  # noqa: E402
 
 BUCKET = "synthetic-rehearsal-bucket"
 IP = "127.0.0.1"
-CREDENTIALS = pathlib.Path("/run/marketplace/aws/credentials")  # where docker-compose.aws.yml mounts from
+
+def as_root(*args):
+    """host_stage.py, with the stand-in `aws` first on the path."""
+    done = subprocess.run(["sudo", "env", "GITHUB_ACTIONS=true",
+                           "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                           "python3", str(HERE / "host_stage.py"), *args], timeout=300)
+    if done.returncode != 0:
+        raise DeployError("host_stage.py %s failed" % args[0])
 
 
 def mebibytes(text):
@@ -76,23 +86,59 @@ class Rehearsal:
         self.sampler = Sampler()
         self.report = {"started": datetime.datetime.now(datetime.timezone.utc).isoformat(), "s3": "SIMULATED",
                        "phases": []}
-        tls.private_ca(IP, work / "tls", None)
-        os.chmod(work / "tls", 0o755)  # synthetic key; the proxy's user is not the runner's
-        for f in (work / "tls").iterdir():
-            os.chmod(f, 0o644)
-        (work / "acme").mkdir()
+        # the certificate, secrets and credential file are made by the code the instance runs, with its permissions
+        (work / "tls").mkdir()
+        as_root("prepare", "--out", str(work / "tls"), "--uid", str(os.getuid()))
         self.cafile = str(work / "tls" / "ca.pem")
         self.secrets = work / "secrets.env"
-        values = {name: secrets.token_hex(24) for name in parameters().values()}
-        write_private(str(self.secrets), render_env.render(values), 0o600)
-        write_private(str(CREDENTIALS),
-                      "[default]\naws_access_key_id = synthetic\naws_secret_access_key = synthetic\n", 0o444)
+        os.replace(work / "tls" / "secrets.env", self.secrets)
         self.images = work / "images.env"
         env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
-        env.update(MARKETPLACE_TLS_DIR=str(work / "tls"), MARKETPLACE_ACME_DIR=str(work / "acme"), PROXY_BIND=IP)
+        # no PROXY_BIND and no certificate directory: Compose's own defaults are what is being rehearsed
         files = [ROOT / f for f in host.FILES] + [HERE / "compose.rehearsal.yml"]
         self.stack = stacks.Stack(ROOT, files, [self.secrets, self.images], env=env)
         self.ask = lambda path, body, headers=None: stacks.call(IP, path, body, headers, cafile=self.cafile)
+
+    # -------------------------------------------------------------- the host's own checks
+    def host_checks(self, label, manifest, rotate=False):
+        record, out = self.work / "current.json", self.work / "checks.json"
+        record.write_text(json.dumps(manifest))
+        print("== host checks %s" % label, flush=True)
+        as_root("verify", "--manifest", str(record), "--registry", self.a.registry, "--out", str(out),
+                *(["--rotate"] if rotate else []))
+        result = json.loads(out.read_text())
+        self.report.setdefault("hostChecks", {})[label] = result["checks"]
+        return result["tokenDigest"]
+
+    def signed_with(self):
+        """The digest of the session token in the product image's presigned URL, as the application signs it now."""
+        product = self.demo.gql("catalog", "query($id:ID!){product(id:$id){images{url}}}",
+                                {"id": self.state["product"]})["product"]
+        url = next(i["url"] for i in product["images"] if "X-Amz-Signature" in i["url"])
+        token = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("X-Amz-Security-Token", [""])[0]
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def rotate(self, label, manifest):
+        """New synthetic credentials under a running application: it must sign with them without a restart."""
+        before = self.signed_with()
+        current = self.host_checks(label + ", with renewal", manifest, rotate=True)
+        time.sleep(2)  # the SDK notices a replaced file by its modification time
+        after = self.signed_with()
+        self.demo.image(self.state)
+        self.report.setdefault("credentialRenewal", {})[label] = "PASS" if before != current == after else (
+            "FAIL: the application did not sign with the renewed credentials")
+
+    def require_host_checks(self):
+        failed = ["%s: %s: %s" % (label, name, result) for label, results in self.report["hostChecks"].items()
+                  for name, result in results.items() if result != "PASS"]
+        failed += ["%s: %s" % item for item in self.report["credentialRenewal"].items() if item[1] != "PASS"]
+        if failed:
+            raise DeployError("host checks failed: " + "; ".join(failed))
+
+    def require_nothing_secret_in_the_evidence(self):
+        text = json.dumps(self.report)
+        if any(line.split("=", 1)[1] in text for line in self.secrets.read_text().splitlines() if "=" in line):
+            raise DeployError("a secret is in the evidence")
 
     # -------------------------------------------------------------- releases
     def settle(self):
@@ -264,7 +310,7 @@ class Rehearsal:
         self.sampler.phase = "automatic restore"
         began = time.monotonic()
         with mock.patch.multiple(host, STATE=state, RUN=run, FILES=files, BUCKET=BUCKET,
-                                 prepare=lambda command: ("unused", IP, str(self.secrets)),
+                                 prepare=lambda command, ip=None: ("unused", IP, str(self.secrets)),
                                  registry_login=lambda account, directory: self.a.registry,
                                  compose_environment=lambda login: self.stack.env), \
                 mock.patch.object(host.tls, "TLS", self.work / "tls"), \
@@ -294,16 +340,23 @@ class Rehearsal:
         self.mark(self.switch("baseline", baseline))
         self.checkout()
         self.create_demo_data()
+        self.rotate("baseline", baseline)
         self.recover()
+        self.host_checks("after the recovery scenarios", baseline)
         self.settle()
         self.switch("upgrade", upgrade)
         self.require_auth_limit()
         self.existing_data("after the upgrade")
+        self.rotate("upgrade", upgrade)
         self.settle()
         self.switch("rollback", baseline)
         self.existing_data("after the rollback")
+        self.host_checks("after the rollback", baseline)
         self.settle()
         self.automatic_restore(baseline, upgrade)
+        self.host_checks("after the automatic restore", baseline)
+        self.require_host_checks()
+        self.require_nothing_secret_in_the_evidence()
         self.report["result"] = "PASS"
 
 

@@ -19,12 +19,14 @@ services:
     networks: [default, edge]
 
   proxy:
-    # nginx 1.30 (stable) as an unprivileged user; multi-architecture index digest
-    image: nginx/nginx-unprivileged:1.30-alpine@sha256:b9d79d7aac95e04034fa9db151ec63d82bf3f9dd5fdeca24407901e1e9ff8509
+    # nginx 1.30 (stable) as an unprivileged user, slim variant: no curl, njs, xslt, image filter or geoip, none of which
+    # the configuration uses. Multi-architecture index digest.
+    image: nginx/nginx-unprivileged:1.30-alpine-slim@sha256:724b24441f3c0fd23b91bfcdb046038729a8662826745c1ef6e450fea87573c9
     restart: unless-stopped
     ports:
-      - "${PROXY_BIND:-0.0.0.0}:${PROXY_HTTPS_PORT:-443}:8443"
-      - "${PROXY_BIND:-0.0.0.0}:${PROXY_HTTP_PORT:-80}:8080"
+      # loopback unless a public-access deployment asks otherwise (scripts/deploy/host.py)
+      - "${PROXY_BIND:-127.0.0.1}:${PROXY_HTTPS_PORT:-443}:8443"
+      - "${PROXY_BIND:-127.0.0.1}:${PROXY_HTTP_PORT:-80}:8080"
     user: "101:101"
     read_only: true
     cap_drop: [ALL]

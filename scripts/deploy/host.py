@@ -14,7 +14,7 @@ import argparse, contextlib, datetime, fcntl, json, os, pathlib, shutil, signal,
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deadline, render_env, stack as stacks, tls
-from common import DeployError, aws, private_memory_directory, write_private
+from common import access_mode, DeployError, aws, private_memory_directory, write_private
 from parameters import REGION
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -23,6 +23,7 @@ RUN = pathlib.Path("/run/marketplace")
 CONFIG = pathlib.Path("/etc/marketplace")
 FILES = ("docker-compose.yml", "docker-compose.prod.yml", "docker-compose.aws.yml", "docker-compose.proxy.yml")
 BUCKET = "jade-and-plushies-gang-marketplace"
+LOOPBACK = "127.0.0.1"  # where a tunnel run listens, and the address its certificate names
 IMAGE_ROLE = "marketplace-catalog-images"
 # All measured from the launch. Manual teardown starts at minute 95 and nothing here is meant to be running then.
 FIRST_BY = datetime.timedelta(minutes=40)       # leaves time to report before the 45 minute power-off
@@ -108,7 +109,7 @@ def save_state(state):
     write_private(str(STATE / "deployment.json"), json.dumps(state, indent=1) + "\n", 0o600)
 
 
-def prepare(run):
+def prepare(run, ip=None):
     """Credentials, secrets and the certificate the stack needs before it can start. Safe to repeat."""
     account = aws("sts", "get-caller-identity", "--region", REGION)["Account"]
     CONFIG.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -129,7 +130,8 @@ def prepare(run):
     write_private(secrets, render_env.render({p["Name"]: p["Value"] for p in answer["Parameters"]}), 0o600)
     tls.ACME.mkdir(parents=True, exist_ok=True)
     os.chmod(tls.ACME, 0o755)
-    ip = tls.address(public_ip())
+    write_private(str(CONFIG / "access"), ("tunnel" if ip == LOOPBACK else "public") + "\n", 0o644)
+    ip = tls.address(ip or public_ip())
     if not (tls.TLS / "fullchain.pem").exists():  # never replace a certificate already issued
         tls.private_ca(ip)
     return account, ip, secrets
@@ -178,8 +180,10 @@ def diagnose(stack):
         return "diagnostics incomplete: %s" % e
 
 
-def operate(action, manifest, say=print):
-    """One deployment or rollback. Returns (report, succeeded)."""
+def operate(action, manifest, say=print, access=None):
+    """One deployment or rollback. Returns (report, succeeded). Unless `access` is "public" the proxy listens on
+    loopback only."""
+    tunnel = access_mode(access) == "tunnel"
     start = stacks.launched(STATE)
     marked = deadline.healthy(STATE, start)
     state = load_state()
@@ -198,7 +202,7 @@ def operate(action, manifest, say=print):
             require_same_migrations(manifest, state)
             if not marked:
                 stacks.clear_marker(STATE)
-            account, ip, secrets = prepare(command)
+            account, ip, secrets = prepare(command, LOOPBACK) if tunnel else prepare(command)
             login = tempfile.mkdtemp(dir=str(RUN / "env"))
             registry = registry_login(account, login)
         images = str(STATE / "images.env")
@@ -207,8 +211,8 @@ def operate(action, manifest, say=print):
             variables = stacks.image_variables(release, registry)
             variables.update(AWS_REGION=REGION, AWS_S3_BUCKET=BUCKET)
             write_private(images, "".join("%s=%s\n" % kv for kv in sorted(variables.items())), 0o600)
-            stack = stacks.Stack(ROOT, [ROOT / f for f in FILES], [secrets, images],
-                                 env=compose_environment(login), say=say)
+            environment = dict(compose_environment(login), PROXY_BIND=LOOPBACK if tunnel else "0.0.0.0")
+            stack = stacks.Stack(ROOT, [ROOT / f for f in FILES], [secrets, images], env=environment, say=say)
             stack.deadline = time.monotonic() + seconds
             cafile = str(tls.TLS / "ca.pem")
             ask = lambda path, body: stacks.call(ip, path, body, cafile=cafile)
@@ -280,6 +284,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", choices=("deploy", "rollback", "status"))
     p.add_argument("--manifest")
+    p.add_argument("--access", choices=("tunnel", "public"), default="tunnel")
     a = p.parse_args(argv)
     try:
         if a.action == "status":
@@ -292,7 +297,8 @@ def main(argv=None):
                 except BlockingIOError:
                     raise DeployError("another deployment is running on the instance") from None
                 manifest = validated(a.manifest) if a.action == "deploy" else None
-                report, succeeded = operate(a.action, manifest, say=lambda text: print(text, flush=True))
+                report, succeeded = operate(a.action, manifest, say=lambda text: print(text, flush=True),
+                                            access=a.access)
     except (DeployError, OSError, KeyError, ValueError) as e:
         sys.exit("FAILED: %s" % (e if isinstance(e, DeployError) else type(e).__name__))
     print("REPORT " + json.dumps(report, sort_keys=True, separators=(",", ":")))

@@ -115,7 +115,7 @@ def main(argv=None):
             raise DeployError("--run-id is required")
         cloud = Cloud(a.profile)
         verify_account(cloud, a.account_id or "", a.region)
-        with run_record(a.state_dir, a.run_id) as (record, save):
+        with run_record(a.state_dir, a.run_id, even_if_busy=True) as (record, save):
             if a.action == "window":
                 window(cloud, a.run_id, record, save, a.apply)
                 if not a.apply:

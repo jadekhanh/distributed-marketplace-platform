@@ -12,14 +12,15 @@ import argparse, datetime, os, signal, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import infra
 from cloud import Cloud, run_record, verify_account
-from common import DeployError
+from common import DeployError, access_mode
 from parameters import REGION
 
 HOST_SCRIPT = "/opt/marketplace/scripts/deploy/tls.py"
 LAST_ISSUE = datetime.timedelta(minutes=80)  # after the launch: this holds the run's lock, which teardown needs
 
 
-def group_and_owner(cloud, run_id, group_id):
+def group_and_owner(cloud, run_id, group_id, access="tunnel"):
+    """(the run's security group, the one address allowed on 443, or None for a tunnel run)."""
     groups = cloud("ec2", "describe-security-groups", "--filters", "Name=group-id,Values=" + group_id)
     found = groups.get("SecurityGroups", [])
     if len(found) != 1:
@@ -27,6 +28,8 @@ def group_and_owner(cloud, run_id, group_id):
     group = found[0]
     if not infra.owned(group, run_id):
         raise DeployError("the security group is not this run's")
+    if access_mode(access) == "tunnel":
+        return group, None
     https = [r["CidrIp"] for p in group["IpPermissions"] if p.get("FromPort") == 443 for r in p["IpRanges"]]
     if len(https) != 1:
         raise DeployError("expected exactly one address allowed on 443")
@@ -42,7 +45,7 @@ def close_port_80(cloud, run_id, group_id, sleep=time.sleep):
             except DeployError as e:
                 if "InvalidPermission.NotFound" not in str(e):
                     raise
-            group, cidr = group_and_owner(cloud, run_id, group_id)
+            group, cidr = group_and_owner(cloud, run_id, group_id, "public")
             problems = infra.ingress_problems(group["IpPermissions"], cidr)
             if problems:
                 raise DeployError("; ".join(problems))
@@ -93,13 +96,15 @@ def live_instance(cloud, run_id, record):
 
 
 def issue(cloud, run_id, record, staging, sleep=time.sleep, now=None):
+    if access_mode(record.get("access")) != "public":
+        raise DeployError("a tunnel run has no public certificate and never opens port 80")
     launched = (record.get("deadlines") or {}).get("launched")
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if launched and now >= datetime.datetime.fromisoformat(launched) + LAST_ISSUE:
         raise DeployError("too close to the teardown to issue a certificate")
     instance, group_id = live_instance(cloud, run_id, record)
     instance_id, ip = instance["InstanceId"], instance["PublicIpAddress"]
-    group, cidr = group_and_owner(cloud, run_id, group_id)
+    group, cidr = group_and_owner(cloud, run_id, group_id, "public")
     problems = infra.ingress_problems(group["IpPermissions"], cidr, certificate_window=True)
     if problems:
         raise DeployError("unexpected rules before issuing: " + "; ".join(problems))
@@ -141,6 +146,8 @@ def main(argv=None):
         cloud = Cloud(a.profile)
         verify_account(cloud, a.account_id or "", a.region)
         with run_record(a.state_dir, a.run_id) as (record, _):
+            if a.close and access_mode(record.get("access")) != "public":
+                raise DeployError("a tunnel run never opens port 80")
             if a.close:
                 close_port_80(cloud, a.run_id, record.get("securityGroup", ""))
             else:

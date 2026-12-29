@@ -52,16 +52,18 @@ def permission(port, cidr):
 
 
 def ingress(cidr):
-    return [permission(443, cidr)]
+    """The inbound rules of a run. `cidr` is None for a tunnel run, which has none."""
+    return [permission(443, cidr)] if cidr else []
 
 
 EGRESS = [permission(443, "0.0.0.0/0"), permission(80, "0.0.0.0/0")]
 
 
 def ingress_problems(permissions, cidr, certificate_window=False):
-    """Only HTTPS from the owner; port 80 to everyone only while a certificate is being issued."""
-    allowed = {("tcp", 443, 443, cidr)}
-    if certificate_window:
+    """Only HTTPS from the owner; port 80 to everyone only while a certificate is being issued. A tunnel run
+    (`cidr` None) has no inbound rule at all."""
+    allowed = {("tcp", 443, 443, cidr)} if cidr else set()
+    if certificate_window and cidr:
         allowed.add(("tcp", 80, 80, "0.0.0.0/0"))
     found, problems = set(), []
     for p in permissions:
@@ -70,7 +72,7 @@ def ingress_problems(permissions, cidr, certificate_window=False):
         for r in p.get("IpRanges") or []:
             found.add((p.get("IpProtocol"), p.get("FromPort"), p.get("ToPort"), r["CidrIp"]))
     problems += ["unexpected ingress: %s %s-%s from %s" % rule for rule in sorted(found - allowed, key=str)]
-    if ("tcp", 443, 443, cidr) not in found:
+    if cidr and ("tcp", 443, 443, cidr) not in found:
         problems.append("HTTPS from the owner's address is missing")
     return problems
 

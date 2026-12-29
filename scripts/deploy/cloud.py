@@ -1,5 +1,5 @@
 """One AWS session: an explicit profile, one region, a verified account, and the local record of a run."""
-import contextlib, fcntl, json, os, pathlib, tempfile
+import contextlib, fcntl, json, os, pathlib, sys, tempfile
 
 from common import DeployError, aws, write_private
 from parameters import REGION
@@ -33,15 +33,24 @@ def verify_account(cloud, account, region):
 
 
 @contextlib.contextmanager
-def run_record(directory, run_id):
-    """The run's ownership record (resource IDs and deadlines; no account, address or secret), locked while used."""
+def run_record(directory, run_id, even_if_busy=False):
+    """The run's ownership record (resource IDs and deadlines; no account, address or secret), locked while used.
+
+    `even_if_busy` is for teardown: a hung or suspended command must not stand between the owner and termination. The
+    record is then read without the lock and is not written."""
     directory = pathlib.Path(directory).expanduser()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / (run_id + ".json")
     with open(directory / (run_id + ".lock"), "w") as lock:
+        held = True
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise DeployError("another command is working on this run") from None
+            if not even_if_busy:
+                raise DeployError("another command is working on this run") from None
+            held = False
+            print("WARNING: another command is still working on this run. Going on without its lock; run `verify` "
+                  "afterwards.", file=sys.stderr)
         record = json.loads(path.read_text()) if path.exists() else {"runId": run_id, "region": REGION}
-        yield record, lambda: write_private(str(path), json.dumps(record, indent=1) + "\n", 0o600)
+        yield record, (lambda: write_private(str(path), json.dumps(record, indent=1) + "\n", 0o600)) if held \
+            else (lambda: None)

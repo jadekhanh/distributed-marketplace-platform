@@ -73,6 +73,9 @@ the Ubuntu snapshot service at `20261229T000000Z`. The `aws-cli` snap is not pin
 
 ## 3. Network exposure
 
+**Default (`--access tunnel`): no inbound rule at all** ([proxy, section 12](aws-https-proxy.md)). The table and notes
+below are for `--access public`, which has to be asked for.
+
 | Port | From the internet | Notes |
 |---|---|---|
 | 443 | the owner's approved `/32` only | the only rule created at launch (tested) |
@@ -159,7 +162,7 @@ allow or deny. The simulator does not test a whole `RunInstances` request, and t
 python3 scripts/deploy/provision.py plan                       # offline; prints a run ID
 python3 scripts/deploy/provision.py check --profile P --account-id N
 python3 scripts/deploy/provision.py apply --profile marketplace-provision --account-id N \
-        --run-id R --allow-cidr YOUR.IP/32 --apply             # creates resources
+        --run-id R --apply                                     # creates resources; opens nothing
 python3 scripts/deploy/teardown.py window --profile marketplace-teardown --account-id N --run-id R [--apply]
 python3 scripts/deploy/teardown.py verify --profile P --account-id N --run-id R
 python3 scripts/deploy/teardown.py final                       # prints the end-of-project checklist

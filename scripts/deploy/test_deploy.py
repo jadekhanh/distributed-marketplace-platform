@@ -10,6 +10,8 @@ import check_aws_compose, common, provision_parameters, refresh_credentials, ren
 from parameters import PREFIX, REGION, parameters
 # CI runs this file, so it brings in the infrastructure tests too
 from test_infra import HostGuard, NewPolicies, Provisioning, Teardown  # noqa: E402,F401
+from test_tunnel import Cleanup, Listening, OnTheWire, Policy, Provisioned, SafeDefault  # noqa: E402,F401
+from test_live_checks import HostSide, OwnerSide  # noqa: E402,F401
 from test_certificate import HostCertificate, PortEighty, ProxyModel  # noqa: E402,F401
 from test_stack import DemoData, DemoImage, Diagnostics, Observer, Deploying, FromTheOwner, Marker, Migrations, OnTheHost, Rehearsing  # noqa: E402,F401
 

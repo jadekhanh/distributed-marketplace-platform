@@ -18,7 +18,7 @@ certificate has been requested from any certificate authority.
 |---|---|---|
 | Request rate limiting | built in (`limit_req`) | not found in its documentation; a plugin means building a custom binary |
 | Certificates for an IP address | with Certbot, webroot method (Certbot's nginx plugin does not do IP addresses) | built-in ACME client; IP certificates from Let's Encrypt not tried |
-| Image | `nginx/nginx-unprivileged` 1.30 (stable), maintained by nginx, arm64 | official arm64 image |
+| Image | `nginx/nginx-unprivileged` 1.30-alpine-slim (stable), maintained by nginx, arm64 | official arm64 image |
 
 Rate limiting is required here, so nginx. The price is a second tool for certificates, which for a two-hour window is one
 command and no renewal. The image is pinned by its multi-architecture digest and runs as UID 101 with a read-only root
@@ -126,6 +126,8 @@ nginx's error messages quote the request line, so the error log is limited to fa
 as a 502 or 504 line, and the cause is found in the service's log. Application logs are outside the proxy's control.
 
 ## 6. Certificate
+
+This section is public access only; the default tunnel access requests no certificate (section 12).
 
 Let's Encrypt issues certificates for IP addresses in its `shortlived` profile only, valid 160 hours, validated by
 HTTP-01 or TLS-ALPN-01. Certbot 5.4 or later can do this with the webroot method; `tls.py` pins 5.12.1 by digest.
@@ -248,3 +250,54 @@ Region **US East (Ohio) us-east-2**, signed in with your own administrator acces
 
 Nothing new in AWS: the proxy runs on the same instance, and the certificate and images are free. Data transfer is
 unchanged. The estimate stays at about USD 0.6 per window plus ECR storage.
+
+## 12. Private access through Session Manager (the default)
+
+One owner, nothing inbound. Implemented and tested offline; **never run on AWS**.
+
+| | `tunnel` (default) | `public` (only with `--access public`) |
+|---|---|---|
+| Inbound rules | none | 443 from one `/32`; 80 to everyone during issuance |
+| Proxy listens on | the instance's loopback | all interfaces |
+| Certificate | a private CA, for `127.0.0.1` only | Let's Encrypt for the public address (sections 3 and 6) |
+| Client | `https://127.0.0.1:8443` with `--cacert` | the address |
+| Public IPv4 | still needed, for outbound traffic only (no NAT or endpoints) | needed |
+
+A missing access mode means `tunnel` everywhere; an unknown one is refused. Compose itself publishes on loopback unless
+`PROXY_BIND` says otherwise. In tunnel mode `certificate.py` refuses the run and `tls.py issue` refuses on the host.
+
+```sh
+python3 scripts/deploy/live_checks.py snapshot --profile ev-readonly --file ~/.marketplace-runs/bucket.json --apply
+python3 scripts/deploy/provision.py apply --profile marketplace-provision --account-id N --run-id R --apply
+python3 scripts/deploy/deploy.py deploy ... --apply                 # reads the mode from the run record
+python3 scripts/deploy/tunnel.py --profile marketplace-provision --account-id N --run-id R --apply   # keep open
+python3 scripts/deploy/live_checks.py listener                      # loopback only
+python3 scripts/deploy/demo.py create --ip 127.0.0.1 --port 8443 --cafile ~/.marketplace-runs/R-ca.pem --state FILE
+python3 scripts/deploy/live_checks.py host --profile marketplace-provision --account-id N --run-id R --apply
+python3 scripts/deploy/live_checks.py images --cafile ~/.marketplace-runs/R-ca.pem --demo-state FILE --apply
+```
+
+| Live check | What it shows |
+|---|---|
+| `host` | instance and image roles; pinned images, application ones from ECR; metadata answers the host and no container; credentials mounted read-only in `catalog-service` alone, mode 400; no root application process; only the proxy published, on loopback; network membership; health and restarts; certificate name and refusals; no secret or signed URL in a log |
+| `host --rotate` | the credential file changes and `catalog-service` is not restarted |
+| `images` | presigned retrieval works, the same object without its signature answers 403; with `--token-file`, run before and after `--rotate`, the application signs with the new credentials |
+| `preserved` | every object recorded before the launch is unchanged |
+| `overwrite` | **writes** a disposable parameter; needs `--authorized-write` and the owner's agreement |
+
+- `tunnel.py` fetches the CA certificate over Run Command and forwards to port 443 of the instance itself
+  (`AWS-StartPortForwardingSession`, never the remote-host document). The plugin listens on `localhost` only. It refuses
+  a port already in use, stops the CLI and plugin together when it ends, and ends at the run's minute 95. After a drop,
+  run it again. Check an order's state before repeating a request that was cut off.
+- IAM limits the document and the instance, not the port number: the owner could forward any port that listens on the
+  instance. `MarketplaceProvision` can already run root commands there.
+- The certificate names `127.0.0.1`, so it does not by itself identify an instance. Trust comes from the CA having been
+  generated on that host, its key discarded, and its certificate read through AWS. Do not add it to the keychain.
+- Any process on the owner's machine can use the open tunnel. Port forwarding sessions are not logged by AWS.
+
+**Rehearsed on GitHub** (`scripts/rehearsal/host_stage.py`): the real `host.prepare` and renewal units with a stand-in
+`aws` command, then every `host` check above except the roles and the metadata service, against the real Release 2 and
+Release 3 containers. Those two, ECR, IAM, Systems Manager and S3 are first tried on AWS.
+
+**If a command hangs**, `teardown.py` does not wait for it: it warns that the run is busy and terminates anyway. Run
+`teardown.py verify` afterwards. The console's terminate button needs none of these scripts.

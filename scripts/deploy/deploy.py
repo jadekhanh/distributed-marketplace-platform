@@ -15,7 +15,7 @@ import argparse, base64, datetime, json, os, pathlib, re, signal, subprocess, sy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import certificate, host, infra
 from cloud import Cloud, run_record, verify_account
-from common import DeployError, write_private
+from common import DeployError, write_private, access_mode
 from parameters import REGION
 
 ROOT = infra.ROOT
@@ -65,7 +65,7 @@ def check_schema(from_commit, to_commit, git=git):
             raise DeployError("the two releases have different migrations; replacing them is not automated:\n" + changed)
 
 
-def host_command(source, action, manifest):
+def host_command(source, action, manifest, access="tunnel"):
     """Contains only the commit and the manifest."""
     lines = [
         "set -eu", 'export PATH="$PATH:/snap/bin"',
@@ -78,6 +78,8 @@ def host_command(source, action, manifest):
         'ln -sfn "$app/scripts" /opt/marketplace/scripts',
     ]
     run = 'exec python3 "$app/scripts/deploy/host.py" ' + action
+    if action != "status":
+        run += " --access " + access_mode(access)
     if manifest is not None:
         encoded = base64.b64encode(json.dumps(manifest, separators=(",", ":")).encode()).decode()
         lines.append("echo %s | base64 -d > /var/lib/marketplace/requested-release.json" % encoded)
@@ -127,7 +129,8 @@ def command_seconds(action, record, now):
 def execute(cloud, a, record, save, source, manifest, sleep=time.sleep, check=check_schema, now=None):
     limit = command_seconds(a.action, record, now or datetime.datetime.now(datetime.timezone.utc))
     instance, group_id = certificate.live_instance(cloud, a.run_id, record)
-    group, cidr = certificate.group_and_owner(cloud, a.run_id, group_id)
+    access = access_mode(record.get("access"))
+    group, cidr = certificate.group_and_owner(cloud, a.run_id, group_id, access)
     problems = infra.ingress_problems(group["IpPermissions"], cidr)
     if problems and a.action != "status":  # looking is always allowed
         raise DeployError("unexpected rules (%s). If port 80 is open: certificate.py --close" % "; ".join(problems))
@@ -138,7 +141,7 @@ def execute(cloud, a, record, save, source, manifest, sleep=time.sleep, check=ch
         if len(history) < 2:
             raise DeployError("no earlier release was deployed in this run")
         check(history[-1], history[-2])
-    command = host_command(source, a.action, manifest)
+    command = host_command(source, a.action, manifest, access)
     output, failure = "", None
     try:
         output = certificate.run_on_host(cloud, instance["InstanceId"], command, sleep,

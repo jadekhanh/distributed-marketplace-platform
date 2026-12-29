@@ -44,7 +44,6 @@ jobs:
           test "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge 12
           docker run -d --name registry -p 127.0.0.1:5000:5000 \
             registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-          sudo install -d -m 0755 -o "$(id -u)" /run/marketplace /run/marketplace/aws
       - name: The upgrade release's manifest
         run: gh release download "$UPGRADE_TAG" -R "$GITHUB_REPOSITORY" -p release-manifest.json -O "$RUNNER_TEMP/upgrade.json"
       - name: Release 2's original archives, verified and loaded

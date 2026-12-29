@@ -268,7 +268,7 @@ class OnTheHost(unittest.TestCase):
             return {"release": manifest["releaseTag"], "commit": manifest["commit"]}
 
         for p in (mock.patch.multiple(host, STATE=self.state, RUN=self.state,
-                                      prepare=lambda run: ("0" * 12, "127.0.0.1", "s"),
+                                      prepare=lambda run, ip=None: ("0" * 12, "127.0.0.1", "s"),
                                       registry_login=lambda a, d: REGISTRY),
                   mock.patch.object(host, "require_same_migrations", lambda m, s: self.schema(m, s)),
                   mock.patch.object(stacks.Stack, "deploy", fake),
@@ -401,7 +401,7 @@ class OnTheHost(unittest.TestCase):
     def test_a_hang_in_any_stage_ends_and_slow_diagnostics_do_not_block_the_restore(self):
         self.operate("deploy", R2)
         before = host.load_state()
-        with mock.patch.object(host, "prepare", lambda run: stacks.time.sleep(30)), \
+        with mock.patch.object(host, "prepare", lambda run, ip=None: stacks.time.sleep(30)), \
                 mock.patch.object(host, "within", self.shortened("preparing the host")), \
                 self.assertRaisesRegex(DeployError, "preparing the host"):
             self.operate("deploy", R3)
