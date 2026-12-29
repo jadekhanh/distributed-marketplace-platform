@@ -50,6 +50,7 @@ jobs:
         run: |
           python3 scripts/ci/test_ci_checks.py
           python3 scripts/validation/test_diagnostics.py
+          python3 scripts/validation/test_recovery.py
           python3 scripts/release/test_release.py
           python3 scripts/deploy/test_deploy.py
       - name: Migration versions and Kafka version

@@ -198,10 +198,10 @@ def kafka_cli(script, *args):
                "--bootstrap-server", "kafka:9092", *args], timeout=90, check=False)
 
 
-def observe(topic, wait_ms=15000):
+def read_topic(topic, wait_ms=15000, properties=()):
     """Every record on the topic now, read partition by partition up to its end offset: no consumer group is joined,
     no offset is committed and nothing waits out an idle period. Reading fewer records than the log holds is a
-    failure, so an empty answer means an empty topic. `wait_ms` only bounds a stalled read."""
+    failure, so an empty answer means an empty topic. `wait_ms` only bounds a stalled read. One line per record."""
     started = time.time()
     p = kafka_cli("kafka-get-offsets.sh", "--topic", topic, "--time", "latest")
     ends = {int(m.group(1)): int(m.group(2))
@@ -216,21 +216,64 @@ def observe(topic, wait_ms=15000):
                       "earliest", "--max-messages", str(end), "--timeout-ms", str(wait_ms),
                       "--property", "print.key=true", "--property", "print.partition=true",
                       "--property", "print.offset=true", "--property", "print.timestamp=true",
-                      "--property", "key.separator=|")
+                      "--property", "key.separator=|",
+                      *[a for extra in properties for a in ("--property", extra)])
         lines = [l for l in p.stdout.splitlines() if l.startswith("CreateTime:")]
         check(len(lines) == end, "%s partition %d: read %d of %d records" % (topic, partition, len(lines), end))
-        for line in lines:
-            m = re.search(r"(\{.*\})\s*$", line)
-            try:
-                value = json.loads(m.group(1)) if m else {}  # an unreadable record still counts as one
-            except ValueError:
-                value = {}
-            out.append((line[:m.start()].strip() if m else line, value))
+        out.extend(lines)
     now = time.time()
     C.observations.append({"topic": topic, "records": len(out), "offsetsSeconds": round(listed - started, 2),
                            "readSeconds": round(now - listed, 2)})
     say("      [observer %s] %s: %d records; end offsets %.1fs, read %.1fs"
         % (time.strftime("%H:%M:%S", time.gmtime(now)), topic, len(out), listed - started, now - listed))
+    return out
+
+
+def json_object(text):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def observe(topic, wait_ms=15000):
+    """(where and key, payload) of every record; an unreadable payload still counts as a record."""
+    out = []
+    for line in read_topic(topic, wait_ms):
+        m = re.search(r"(\{.*\})\s*$", line)
+        out.append((line[:m.start()].strip() if m else line, json_object(m.group(1)) if m else {}))
+    return out
+
+
+def parse_record(line):
+    """One console line with time, partition, offset, headers, key and value. The value is the last field, so a
+    separator inside it stays part of it."""
+    created, partition, offset, headers, key, raw = line.split("|", 5)
+    return {"created": int(created.split(":", 1)[1]), "partition": int(partition.split(":", 1)[1]),
+            "offset": int(offset.split(":", 1)[1]), "key": key, "raw": raw, "value": json_object(raw),
+            "headers": dict(h.split(":", 1) for h in headers.split(",") if ":" in h)}
+
+
+def records(topic, wait_ms=15000):
+    """Every record with its headers. Not for the dead-letter topic, whose headers span several lines."""
+    return [parse_record(l) for l in read_topic(topic, wait_ms, ("print.headers=true",))]
+
+
+def parse_group_offsets(text):
+    """{(group, topic, partition): (committed offset or None, log end offset)} from kafka-consumer-groups."""
+    out = {}
+    for f in (l.split() for l in text.splitlines()):
+        if len(f) >= 6 and f[2].isdigit() and (f[4].isdigit() or f[4] == "-"):
+            out[(f[0], f[1], int(f[2]))] = (int(f[3]) if f[3].isdigit() else None,
+                                            int(f[4]) if f[4].isdigit() else 0)
+    return out
+
+
+def group_offsets():
+    p = kafka_cli("kafka-consumer-groups.sh", "--describe", "--all-groups")
+    out = parse_group_offsets(p.stdout)
+    check(p.returncode == 0 and out, "could not read the consumer group offsets")
     return out
 
 

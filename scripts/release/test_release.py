@@ -424,31 +424,50 @@ class Workflow(unittest.TestCase):
             for used in re.findall(r"(?:image: |registry:2|python:\S*)(@sha256:\S+)?", text):
                 self.assertNotIn("latest", used)
 
-    def test_only_the_pinned_original_of_release_2_can_be_preserved(self):
-        release = manifest.load(common.ROOT / "deploy/aws/releases/aws-release-2.json")
-        run = {"path": ".github/workflows/release.yml", "event": "push", "conclusion": "success",
-               "head_sha": release["commit"], "head_branch": "aws-release/2"}
-        original = {"id": preserve.ARTIFACT_ID, "digest": preserve.ARTIFACT_DIGEST, "name": "release-images",
-                    "expired": False}
+    def test_only_the_pinned_original_of_a_release_can_be_preserved(self):
+        for number in (2, 3):
+            release = manifest.load(common.ROOT / ("deploy/aws/releases/aws-release-%d.json" % number))
+            manifest.validate(release)
+            tag = "aws-release/%d" % number
+            pin = preserve.PINS[tag]
+            run = {"path": ".github/workflows/release.yml", "event": "push", "conclusion": "success",
+                   "head_sha": pin["commit"], "head_branch": tag}
+            original = {"id": pin["artifact"], "digest": pin["digest"], "name": "release-images", "expired": False}
 
-        def api(run_, artifacts):
-            return lambda path: {"artifacts": artifacts} if "/artifacts" in path else run_
+            def api(run_, artifacts):
+                return lambda path: {"artifacts": artifacts} if "/artifacts" in path else run_
 
-        self.assertEqual(release["releaseRun"]["id"], preserve.source(api(run, [original]), release)[0])
-        for name, fake in {
-            "another commit": api(dict(run, head_sha="f" * 40), [original]),
-            "a failed run": api(dict(run, conclusion="failure"), [original]),
-            "another workflow": api(dict(run, path=".github/workflows/ci.yml"), [original]),
-            "a second artifact of that name": api(run, [original, original]),
-            "none": api(run, []),
-            "expired": api(run, [dict(original, expired=True)]),
-            "other bytes": api(run, [dict(original, digest="sha256:" + "0" * 64)]),
-            "another id": api(run, [dict(original, id=1)]),
-        }.items():
-            with self.subTest(name), self.assertRaises(ReleaseError):
-                preserve.source(fake, release)
-        with self.assertRaises(ReleaseError):
-            preserve.source(api(run, [original]), dict(release, releaseTag="aws-release/1"))
+            self.assertEqual(release["releaseRun"]["id"], preserve.source(api(run, [original]), release)[0])
+            other = preserve.PINS["aws-release/%d" % (5 - number)]
+            for name, fake in {
+                "another commit": api(dict(run, head_sha="f" * 40), [original]),
+                "another tag": api(dict(run, head_branch="aws-release/1"), [original]),
+                "a failed run": api(dict(run, conclusion="failure"), [original]),
+                "another workflow": api(dict(run, path=".github/workflows/ci.yml"), [original]),
+                "a second artifact of that name": api(run, [original, original]),
+                "none": api(run, []),
+                "expired": api(run, [dict(original, expired=True)]),
+                "other bytes": api(run, [dict(original, digest="sha256:" + "0" * 64)]),
+                "another id": api(run, [dict(original, id=1)]),
+                "the other release's": api(run, [dict(original, id=other["artifact"], digest=other["digest"])]),
+            }.items():
+                with self.subTest(name, release=tag), self.assertRaises(ReleaseError):
+                    preserve.source(fake, release)
+            for name, changed in {"an unpinned release": {"releaseTag": "aws-release/1"},
+                                  "a manifest of another commit": {"commit": "f" * 40}}.items():
+                with self.subTest(name, release=tag), self.assertRaises(ReleaseError):
+                    preserve.source(api(run, [original]), dict(release, **changed))
+
+    def test_preservation_and_rehearsal_name_the_same_copy(self):
+        preservation = (common.ROOT / ".github/workflows/preserve-release.yml").read_text()
+        rehearsal = (common.ROOT / ".github/workflows/rehearsal.yml").read_text()
+        self.assertEqual(["deploy/aws/releases/aws-release-3.json"] * 2,
+                         re.findall(r"MANIFEST: (\S+)", preservation))
+        self.assertIn("gh release download aws-release/3 ", preservation)
+        self.assertIn("retention-days: 90", preservation)
+        self.assertNotIn("release-2-images", preservation)
+        for number in (2, 3):
+            self.assertIn("-n release-%d-images-preserved" % number, rehearsal)
 
     def test_layer_report_counts_a_shared_layer_once(self):
         layers = {s: {"layers": [b"base" * 10, s.encode()]} for s in common.SERVICES}

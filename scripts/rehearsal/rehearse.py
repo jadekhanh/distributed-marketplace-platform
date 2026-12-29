@@ -212,7 +212,10 @@ class Rehearsal:
 
     def recover(self):
         e2e.C.rid = secrets.token_hex(3)  # its accounts are named after the run id, and the checkout's exist
-        recovery.scenarios()
+        try:
+            recovery.scenarios()
+        finally:
+            self.report["duplicateDelivery"] = getattr(e2e.C, "duplicate", {})
         self.passed("recovery")
 
     def existing_data(self, label):

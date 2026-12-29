@@ -202,7 +202,11 @@ GitHub deletes the original archives on **2027-01-05 07:28 UTC**.
   `skopeo copy --preserve-digests` each `repository@digest` to an `oci-archive`. Not tried, and it cannot feed the GitHub
   rehearsal without giving GitHub AWS access, so do the first option.
 
-A rebuild of the same commit is a different image and is never Release 2.
+**Release 3** (originals expire **2027-01-05 09:34 UTC**): `preserve-release.yml` now preserves Release 3 the same way,
+into `release-3-images-preserved`, pinned in `preserve.py` to commit `2d8fb12` and to the publishing run's artifact; push
+`aws-preserve/2`. The rehearsal falls back to that copy too. Release 2's copy (`aws-preserve/1`) is not touched.
+
+A rebuild of the same commit is a different image and is never Release 2 or 3.
 
 ## 8. Evidence, saved off the instance as you go
 

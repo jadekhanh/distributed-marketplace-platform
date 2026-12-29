@@ -9,7 +9,7 @@ stopped, its services are killed, and rows in its own throw-away databases are e
 Seven JVMs run at once (auth, seller, catalog, inventory, cart, order, payment): the checkout stage of
 e2e_checkout.py.
 """
-import os, secrets, signal, sys, time, uuid
+import os, re, secrets, signal, sys, time, uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_checkout as e
@@ -183,21 +183,182 @@ def cancel_after_confirmation():
     return "order %s: one refund, stock restored to %s, second cancellation rejected" % (order, before)
 
 
-def duplicate_publication():
-    order, before = C.confirmed, stock(C.product)
-    refund_free = payments(order)
-    # exactly the state left by a crash between the broker acknowledgement and marking the row
-    sql(ORDER, "UPDATE outbox_events SET status='PENDING', published_at=NULL WHERE dedup_key='order-placed:%s'" % order)
-    wait_until(lambda: outbox(ORDER, order, "order-placed")[0] == "PUBLISHED", 60, 1, "republication")
+# ------------------------------------------------------------------ F6
+# Delivery is at least once: the relay gives up waiting on a send after 10 s, while the producer may still deliver that
+# record once the broker is back, so the relay's retry is a second copy of the same event. How many copies the topic
+# already holds is therefore not fixed. What is fixed: every copy is the same event, the duplicate injected here is on
+# the topic once, the consumers have read past it, and no business data changed.
+TOPIC, MARKER = "order-placed", "e2eInjected"
+TYPE = "com.jade.marketplace.shared.kafka.events.OrderPlacedEvent"
+GROUPS = {"inventory": ("inventory-service-order-placed", INV),
+          "cart": ("cart-service-order-placed", "marketplace_cart"),
+          "notification": ("notification-service-order-placed", "marketplace_notification")}
+# every table a repeated order-placed (or anything it could set off) would write to
+STATE = {ORDER: ("orders", "order_items", "outbox_events", "processed_kafka_events"),
+         INV: ("inventory", "order_reservations", "order_inventory_state", "outbox_events", "processed_kafka_events"),
+         PAY: ("payments", "outbox_events", "processed_kafka_events"),
+         "marketplace_cart": ("carts", "cart_items", "processed_kafka_events"),
+         "marketplace_catalog": ("products", "processed_kafka_events")}
+NOTIFICATIONS = {"marketplace_notification": ("notifications", "processed_kafka_events")}
 
-    def copies():
-        found = [m for m, v in e.observe("order-placed", 12000) if str(v.get("orderId")) == str(order)]
-        return found if len(found) >= 2 else None
-    n = len(wait_until(copies, 90, 2, "two records on the topic"))
+
+def consumers():
+    """(group, database) of every running service that listens to order-placed."""
+    return [GROUPS[s] for s in ("inventory", "cart", "notification") if s != "notification" or s in C.running]
+
+
+def business_state():
+    tables = dict(STATE, **(NOTIFICATIONS if "notification" in C.running else {}))
+    return {"%s.%s" % (db, t): sql(db, "SELECT * FROM %s ORDER BY 1,2" % t) for db, names in tables.items()
+            for t in names}
+
+
+def settled():
+    """Nothing is on its way: every outbox row is published and every consumer group has read all it was given."""
+    def idle():
+        return e.unpublished() == 0 and all(end == 0 or committed == end
+                                            for committed, end in e.group_offsets().values())
+    wait_until(idle, 120, 2, "no unpublished event and no consumer lag")
+
+
+def business_identity(order):
+    """What the event of this order must say, from the order database."""
+    buyer = sql(ORDER, "SELECT buyer_id FROM orders WHERE id=%s" % order)[0][0]
+    items = sql(ORDER, "SELECT product_id,quantity FROM order_items WHERE order_id=%s" % order)
+    return {"orderId": int(order), "buyerId": int(buyer), "items": sorted((int(p), int(q)) for p, q in items)}
+
+
+def identity_of(value):
+    try:
+        return {"orderId": value["orderId"], "buyerId": value["buyerId"],
+                "items": sorted((i["productId"], i["quantity"]) for i in value["items"])}
+    except (KeyError, TypeError):
+        return None
+
+
+def copies_of(found, order, event_id):
+    """The records that claim to be this order's event, by key, payload or event id."""
+    return [r for r in found if r["key"] == str(order) or str(r["value"].get("orderId")) == str(order)
+            or r["headers"].get("eventId") == event_id]
+
+
+def check_copies(copies, order, event_id, identity, payload):
+    """Every copy is the one event of this business operation, byte for byte."""
+    for r in copies:
+        where = "%s[%d]@%d" % (TOPIC, r["partition"], r["offset"])
+        check(r["headers"].get("eventId") == event_id, "%s has another event id than the outbox row" % where)
+        check(r["headers"].get("__TypeId__") == TYPE, "%s has another event type" % where)
+        check(r["key"] == str(order) and identity_of(r["value"]) == identity,
+              "%s does not describe order %s" % (where, order))
+        check(r["raw"] == payload, "%s has another payload than the other copies" % where)
+
+
+def position(r):
+    return r["partition"], r["offset"]
+
+
+def evidence(label, found):
+    """Where each copy is and what identifies it; never the payload."""
+    for r in found:
+        line = {"topic": TOPIC, "partition": r["partition"], "offset": r["offset"], "createTime": r["created"],
+                "eventId": r["headers"].get("eventId"), "orderId": r["value"].get("orderId"),
+                "injected": r["headers"].get(MARKER, "no")}
+        C.duplicate.setdefault(label, []).append(line)
+        say("      [F6 %s] %s" % (label, " ".join("%s=%s" % kv for kv in line.items())))
+
+
+def relay_log(event_id):
+    """The relay's own account of failed sends of this event: attempt number and exception class only."""
+    out = sh(["docker", "logs", cname("order")], check=False).stdout
+    pattern = r"^(\S+) .*Publishing outbox event %s .* failed \(attempt (\d+), (\w+)\)" % re.escape(event_id)
+    return ["%s attempt %s %s" % m for m in re.findall(pattern, out, re.M)]
+
+
+def inject(record, marker):
+    """Publish one more copy with the same key, event id, type and payload, plus a header only this test sets."""
+    headers = "__TypeId__:%s,eventId:%s,%s:%s" % (record["headers"]["__TypeId__"], record["headers"]["eventId"],
+                                                  MARKER, marker)
+    p = sh(["docker", "exec", "-i", "-e", "KAFKA_HEAP_OPTS=-Xmx64m -Xms16m", cname("kafka"),
+            "/opt/kafka/bin/kafka-console-producer.sh", "--bootstrap-server", "kafka:9092", "--topic", TOPIC,
+            "--property", "parse.key=true", "--property", "parse.headers=true", "--property", "key.separator=|",
+            "--producer-property", "acks=all"],
+           input="%s\t%s|%s\n" % (headers, record["key"], record["raw"]), check=False, timeout=90)
+    check(p.returncode == 0, "the duplicate could not be published")
+
+
+def consumed(copies, offsets, order):
+    """True when every consumer has committed past every copy and remembers this order's event."""
+    for group, db in consumers():
+        for r in copies:
+            committed = offsets.get((group, TOPIC, r["partition"]), (None, 0))[0]
+            if committed is None or committed <= r["offset"]:
+                return False
+        if sql(db, "SELECT COUNT(*) FROM processed_kafka_events WHERE consumer_group='%s' "
+                   "AND event_key='%s:%s'" % (group, TOPIC, order))[0][0] != "1":
+            return False
+    return True
+
+
+def duplicate_publication():
+    order = str(C.confirmed)
+    C.duplicate = {}
+    settled()
+    row = outbox(ORDER, order, TOPIC)
+    check(row is not None and row[0] == "PUBLISHED", "order %s has no published %s row" % (order, TOPIC))
+    attempts, event_id = row[1], row[2]
+    check(status(order) == "CONFIRMED" and payments(order) == ["COMPLETED"] and reservations(order) == ["CONFIRMED"],
+          "order %s is not in its confirmed state" % order)
+
+    # baseline: the original exists and is this order's event
+    baseline = copies_of(e.records(TOPIC), order, event_id)
+    check(baseline, "no original %s record for order %s" % (TOPIC, order))
+    identity, payload = business_identity(order), baseline[0]["raw"]
+    check_copies(baseline, order, event_id, identity, payload)
+    check(not any(MARKER in r["headers"] for r in baseline), "the baseline already holds an injected record")
+    evidence("baseline", baseline)
+    log = relay_log(event_id)
+    say("      [F6 relay] order %s eventId=%s failedAttempts=%s %s" % (order, event_id, attempts, "; ".join(log)))
+    state, dead = business_state(), len(e.observe("marketplace-dlq", 12000))
+
+    marker = str(uuid.uuid4())
+    inject(baseline[0], marker)
+
+    def verified():
+        # read again on every try: a late natural retry counts too and must be consumed like the others
+        copies = copies_of(e.records(TOPIC), order, event_id)
+        injected = [r for r in copies if r["headers"].get(MARKER) == marker]
+        return (copies, injected) if injected and consumed(copies, e.group_offsets(), order) else None
+
+    try:
+        copies, injected = wait_until(verified, 90, 2, "the injected duplicate to be published and consumed")
+    except StepFail:
+        found = copies_of(e.records(TOPIC), order, event_id)
+        evidence("unverified", found)
+        for (group, topic, partition), (committed, end) in sorted(e.group_offsets().items()):
+            if topic == TOPIC:
+                say("      [F6 group] %s partition=%d committed=%s end=%d" % (group, partition, committed, end))
+        raise
+    check(len(injected) == 1, "the injected duplicate is on the topic %d times" % len(injected))
+    check_copies(copies, order, event_id, identity, payload)
+    known = {position(r) for r in baseline}
+    check(known <= {position(r) for r in copies}, "a baseline record disappeared")
+    later = [r for r in copies if position(r) not in known and MARKER not in r["headers"]]
+    evidence("injected", injected)
+    evidence("later-natural", later)
+
+    settled()  # whatever the duplicate might have set off has had its turn
     time.sleep(5)
-    check(n == 2 and stock(C.product) == before and payments(order) == refund_free
-          and reservations(order) == ["CONFIRMED"], "duplicate had an effect or copies=%d" % n)
-    return "order-placed for order %s delivered twice; stock, reservation and payment unchanged" % order
+    after = business_state()
+    changed = sorted(t for t in set(state) | set(after) if state.get(t) != after.get(t))
+    check(not changed, "the duplicate had a business effect: %s changed" % ", ".join(changed))
+    check(len(e.observe("marketplace-dlq", 12000)) == dead, "a record was dead-lettered")
+    C.duplicate.update(orderId=int(order), eventId=event_id, failedAttempts=int(attempts), relayLog=log,
+                       naturalCopiesBefore=len(baseline) - 1, injected=1, naturalCopiesDuring=len(later),
+                       consumers=[g for g, _ in consumers()], tablesUnchanged=len(state))
+    return ("order %s: 1 original, %d natural retry copies before and %d during, 1 injected duplicate at %s[%d]@%d; "
+            "consumed by %d groups; %d tables unchanged, no new dead letter"
+            % (order, len(baseline) - 1, len(later), TOPIC, injected[0]["partition"], injected[0]["offset"],
+               len(consumers()), len(state)))
 
 
 def missing_stock_record():

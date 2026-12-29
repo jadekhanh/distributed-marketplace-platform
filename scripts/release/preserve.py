@@ -10,21 +10,32 @@ from common import ReleaseError, output
 import manifest as manifests
 from release_gate import github
 
-# Release 2's archives as uploaded by the run that published them. A different artifact is refused.
-RELEASE_TAG = "aws-release/2"
-ARTIFACT_ID = 18123269753
-ARTIFACT_DIGEST = "sha256:4504ac8951edf8bfff3a65dc42fc45d13f92f16185ebd27ead0b666a03400dd7"
+# Each release's archives as uploaded by the run that published them. A different commit or artifact is refused.
+PINS = {
+    "aws-release/2": {
+        "commit": "00b3c273bc0245e7306808d2a4c315fe7c30731b",
+        "artifact": 18123269753,
+        "digest": "sha256:4504ac8951edf8bfff3a65dc42fc45d13f92f16185ebd27ead0b666a03400dd7"},
+    "aws-release/3": {
+        "commit": "2d8fb12a5bb67378a11933391bfa9622c982c2e8",
+        "artifact": 18132057409,
+        "digest": "sha256:79f85bdfbf2a916cef859774ee54e6611221ba925f100b7ded849274ce291900"},
+}
 NAME = "release-images"
 
 
 def source(api, release):
     """(run id, artifact) of the originals, or ReleaseError."""
-    if release["releaseTag"] != RELEASE_TAG:
-        raise ReleaseError("only %s is preserved" % RELEASE_TAG)
+    tag = release["releaseTag"]
+    pin = PINS.get(tag)
+    if pin is None:
+        raise ReleaseError("only %s are preserved" % " and ".join(sorted(PINS)))
+    if release["commit"] != pin["commit"]:
+        raise ReleaseError("the manifest is not of the pinned commit of %s" % tag)
     run_id = release["releaseRun"]["id"]
     run = api("actions/runs/%d" % run_id)
     expected = {"path": ".github/workflows/release.yml", "event": "push", "conclusion": "success",
-                "head_sha": release["commit"], "head_branch": RELEASE_TAG}
+                "head_sha": pin["commit"], "head_branch": tag}
     wrong = sorted(k for k, v in expected.items() if run.get(k) != v)
     if wrong:
         raise ReleaseError("run %d is not the release's publishing run: %s" % (run_id, ", ".join(wrong)))
@@ -34,7 +45,7 @@ def source(api, release):
     artifact = found[0]
     if artifact["expired"]:
         raise ReleaseError("the originals have expired")
-    if (artifact["id"], artifact.get("digest")) != (ARTIFACT_ID, ARTIFACT_DIGEST):
+    if (artifact["id"], artifact.get("digest")) != (pin["artifact"], pin["digest"]):
         raise ReleaseError("the artifact is not the pinned original")
     return run_id, artifact
 
