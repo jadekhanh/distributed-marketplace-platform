@@ -10,7 +10,7 @@ from test_infra import LAUNCH, RUN, minutes, quiet
 
 ROOT = stacks.pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "rehearsal"))
-import image_scan, s3_double  # noqa: E402
+import image_scan, rehearse, s3_double  # noqa: E402
 
 R2 = json.loads((ROOT / "deploy/aws/releases/aws-release-2.json").read_text())
 R3 = copy.deepcopy(R2)
@@ -242,8 +242,8 @@ class Marker(unittest.TestCase):
     def test_the_time_budget(self):
         self.assertEqual(40 * 60, host.budget(False, LAUNCH, LAUNCH))
         self.assertEqual(15 * 60, host.budget(True, LAUNCH, LAUNCH + minutes(30)))
-        self.assertEqual(5 * 60, host.budget(True, LAUNCH, LAUNCH + minutes(85)))
-        for marked, minute in ((False, 39), (False, 50), (True, 89), (True, 100)):
+        self.assertEqual(15 * 60, host.budget(True, LAUNCH, LAUNCH + minutes(69.9)))  # ends by minute 85
+        for marked, minute in ((False, 39), (False, 50), (True, 70), (True, 89), (True, 100)):
             with self.assertRaises(DeployError):
                 host.budget(marked, LAUNCH, LAUNCH + minutes(minute))
 
@@ -317,6 +317,113 @@ class OnTheHost(unittest.TestCase):
         self.fail = set()
         self.assertTrue(self.operate("deploy", R2)[1])  # and it can be repaired by running it again
 
+    def launched(self, minutes_ago):
+        """The same launch and its marker, as if this much time had passed."""
+        start = (datetime.datetime.now(datetime.timezone.utc) - minutes(minutes_ago)).isoformat()
+        for name in ("deadline.json", "healthy"):
+            data = json.loads((self.state / name).read_text())
+            data["launched"] = start
+            (self.state / name).write_text(json.dumps(data))
+
+    def stalling(self, tags, seconds=30):
+        """Stack.deploy that waits far beyond any budget for these releases."""
+        inner = stacks.Stack.deploy
+
+        def fake(stack, manifest, *args):
+            if manifest["releaseTag"] in tags:
+                self.deployed.append(manifest["releaseTag"])
+                stacks.time.sleep(seconds)
+            return inner(stack, manifest, *args)
+        return mock.patch.object(stacks.Stack, "deploy", fake)
+
+    def test_no_replacement_or_rollback_starts_after_minute_70(self):
+        self.operate("deploy", R2)
+        self.operate("deploy", R3)
+        self.launched(70)
+        before = host.load_state()
+        for action, manifest in (("deploy", R2), ("rollback", None)):
+            with self.subTest(action), self.assertRaisesRegex(DeployError, "minute 70"):
+                self.operate(action, manifest)
+        self.assertEqual((before, 2), (host.load_state(), len(self.deployed)))
+
+    def test_a_late_failure_restores_only_inside_minute_93(self):
+        self.operate("deploy", R2)
+        self.launched(69)
+        self.fail, ends = {"aws-release/3"}, []
+        inner = stacks.Stack.deploy
+
+        def timed(stack, *args):
+            start = stacks.launched(self.state)
+            ends.append(((datetime.datetime.now(datetime.timezone.utc) - start).total_seconds()
+                         + stack.deadline - stacks.time.monotonic()) / 60)
+            return inner(stack, *args)
+        with mock.patch.object(stacks.Stack, "deploy", timed):
+            self.operate("deploy", R3)
+        self.assertLessEqual(ends[0], 84.1)
+        self.assertLessEqual(ends[1], 92)
+        # the arithmetic of the worst case: latest start, its whole budget, diagnostics, restore, diagnostics
+        diagnostics = datetime.timedelta(seconds=host.DIAGNOSTIC_SECONDS)
+        worst = host.REPLACE_STARTS_BEFORE + host.REPLACE_WITHIN + diagnostics
+        self.assertLessEqual(host.REPLACE_STARTS_BEFORE + host.REPLACE_WITHIN, host.REPLACE_ENDS_BY)
+        self.assertLessEqual(worst + datetime.timedelta(seconds=120), host.RESTORE_ENDS_BY - diagnostics)
+        self.assertLess(host.RESTORE_ENDS_BY, deploy.COMMAND_ENDS)
+        self.assertLess(deploy.COMMAND_ENDS + datetime.timedelta(seconds=75), datetime.timedelta(minutes=95))
+
+    def test_an_exhausted_budget_skips_the_restore_and_says_so(self):
+        self.operate("deploy", R2)
+        self.fail = {"aws-release/3"}
+        with mock.patch.object(host, "RESTORE_ENDS_BY", minutes(5)):
+            report, ok = self.operate("deploy", R3)
+        self.assertEqual((False, ["aws-release/2", "aws-release/3"]), (ok, self.deployed))
+        self.assertIn("no time left", report["restoreFailed"])
+        self.assertEqual(("failed", "aws-release/2"),
+                         (host.load_state()["status"], host.load_state()["previous"]["releaseTag"]))
+
+    def test_an_interrupted_restoration_can_be_repaired(self):
+        self.operate("deploy", R2)
+        self.fail = {"aws-release/3"}
+        with self.stalling({"aws-release/2"}), mock.patch.object(host, "RESTORE_SECONDS", 120), \
+                mock.patch.object(host, "within", self.shortened("deploying aws-release/2")):
+            report, ok = self.operate("deploy", R3)
+        self.assertIn("out of time while deploying aws-release/2", report["restoreFailed"])
+        state = host.load_state()
+        self.assertEqual(("failed", "aws-release/2"), (state["status"], state["previous"]["releaseTag"]))
+        self.fail = set()
+        self.assertTrue(self.operate("deploy", R2)[1])
+        self.assertEqual("ready", host.load_state()["status"])
+
+    def shortened(self, what, seconds=0.2):
+        real = host.within
+        return lambda given, doing: real(seconds if doing == what else given, doing)
+
+    def test_a_hang_in_any_stage_ends_and_slow_diagnostics_do_not_block_the_restore(self):
+        self.operate("deploy", R2)
+        before = host.load_state()
+        with mock.patch.object(host, "prepare", lambda run: stacks.time.sleep(30)), \
+                mock.patch.object(host, "within", self.shortened("preparing the host")), \
+                self.assertRaisesRegex(DeployError, "preparing the host"):
+            self.operate("deploy", R3)
+        self.assertEqual(before, host.load_state())  # nothing was touched
+        with self.stalling({"aws-release/3"}), \
+                mock.patch.object(host, "within", self.shortened("deploying aws-release/3")), \
+                mock.patch.object(host, "DIAGNOSTIC_SECONDS", 0.2), \
+                mock.patch.object(stacks.Stack, "diagnostics", lambda s: stacks.time.sleep(30)):
+            began = stacks.time.monotonic()
+            report, ok = self.operate("deploy", R3)
+        self.assertLess(stacks.time.monotonic() - began, 10)
+        self.assertEqual((False, "aws-release/2"), (ok, report["restored"]["release"]))
+
+    def test_the_alarm_passes_through_retry_loops_and_stops_the_child(self):
+        began = stacks.time.monotonic()
+        with self.assertRaisesRegex(DeployError, "out of time while testing"):
+            with host.within(0.3, "testing"):
+                for _ in range(3):
+                    try:
+                        subprocess.run(["sleep", "30"], check=True)
+                    except Exception:
+                        pass
+        self.assertLess(stacks.time.monotonic() - began, 5)
+
     def test_restoring_has_its_own_short_budget(self):
         self.operate("deploy", R2)
         self.fail = {"aws-release/3"}
@@ -384,6 +491,8 @@ class Migrations(unittest.TestCase):
 
 
 class FromTheOwner(unittest.TestCase):
+    minute = 20  # after the launch
+
     def git(self, **answers):
         def run(*args):
             answer = answers.get(args[0].replace("-", "_"), "")
@@ -421,9 +530,11 @@ class FromTheOwner(unittest.TestCase):
 
     def execute(self, action, aws, record, output, manifest=None, evidence=None):
         aws.guard = output
+        record["deadlines"]["launched"] = LAUNCH.isoformat()
         a = argparse.Namespace(action=action, run_id=RUN, evidence=evidence)
         with contextlib.redirect_stdout(io.StringIO()):
-            return deploy.execute(aws, a, record, lambda: None, "a" * 40, manifest, quiet, lambda x, y: None)
+            return deploy.execute(aws, a, record, lambda: None, "a" * 40, manifest, quiet, lambda x, y: None,
+                                  now=LAUNCH + minutes(self.minute))
 
     def test_history_advances_only_on_success_and_evidence_is_saved_without_identifiers(self):
         aws, record = live_run()
@@ -441,6 +552,37 @@ class FromTheOwner(unittest.TestCase):
             self.assertNotIn("203.0.113.9", saved)
         limit = aws.did("send-command")[-1][3]["Parameters"]["executionTimeout"]
         self.assertEqual(["2400"], limit)
+
+    def test_nothing_is_sent_late_and_a_command_cannot_outlive_minute_93_and_a_half(self):
+        aws, record = live_run()
+        sent = len(aws.did("send-command"))
+        self.minute = 70
+        for action, manifest in (("deploy", R2), ("rollback", None)):
+            with self.subTest(action), self.assertRaisesRegex(DeployError, "minute 70"):
+                self.execute(action, aws, record, [], manifest)
+        self.assertEqual(sent, len(aws.did("send-command")))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.execute("status", aws, record, [], None, tmp)  # looking stays possible
+        self.assertEqual(33 * 60 + 30, deploy.command_seconds("deploy", record, LAUNCH + minutes(60)))
+        with self.assertRaisesRegex(DeployError, "no launch time"):
+            deploy.command_seconds("deploy", {}, LAUNCH)
+
+    def test_waiting_ends_by_the_clock_even_when_the_calls_are_slow(self):
+        aws, record = live_run()
+        now = [0]
+
+        def cloud(service, operation, *args, body=None):
+            if operation == "send-command":
+                return {"Command": {"CommandId": "c"}}
+            now[0] += 60
+            return {"Status": "InProgress"}
+        with self.assertRaisesRegex(DeployError, "did not finish"):
+            deploy.certificate.run_on_host(cloud, "i", "true", quiet, attempts=520, limit=100, wait=115,
+                                           clock=lambda: now[0])
+        self.assertEqual(120, now[0])
+        record["deadlines"]["launched"] = LAUNCH.isoformat()
+        with self.assertRaisesRegex(DeployError, "teardown"):
+            deploy.certificate.issue(aws, RUN, record, False, quiet, now=LAUNCH + minutes(80))
 
     def test_a_missing_report_or_lost_data_is_not_a_success(self):
         aws, record = live_run()
@@ -543,6 +685,14 @@ class DemoData(unittest.TestCase):
 
 
 class Rehearsing(unittest.TestCase):
+    def test_samples_keep_the_highest_values_of_each_phase(self):
+        sampler = rehearse.Sampler()
+        sampler.add("marketplace-mysql-1|50.0%|512MiB / 768MiB\nmarketplace-kafka-1|5.5%|1GiB / 2GiB\nother|9%|1GiB / 2GiB")
+        sampler.add("marketplace-mysql-1|10%|100MiB / 768MiB\n")
+        peak = sampler.peaks["baseline"]
+        self.assertEqual((1536, 56, 512), (peak["totalMiB"], peak["totalCpuPercent"],
+                                           peak["containerMiB"]["marketplace-mysql-1"]))
+
     def test_the_s3_double_stores_plain_and_chunked_uploads(self):
         server = s3_double.server(0)
         threading.Thread(target=server.serve_forever, daemon=True).start()

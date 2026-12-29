@@ -7,7 +7,7 @@ Owner side: open port 80, have the host issue its certificate, close port 80 aga
 
 Without --apply it only says what it would do.
 """
-import argparse, os, signal, sys, time
+import argparse, datetime, os, signal, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import infra
@@ -16,6 +16,7 @@ from common import DeployError
 from parameters import REGION
 
 HOST_SCRIPT = "/opt/marketplace/scripts/deploy/tls.py"
+LAST_ISSUE = datetime.timedelta(minutes=80)  # after the launch: this holds the run's lock, which teardown needs
 
 
 def group_and_owner(cloud, run_id, group_id):
@@ -52,11 +53,16 @@ def close_port_80(cloud, run_id, group_id, sleep=time.sleep):
     raise DeployError("PORT 80 MAY STILL BE OPEN (%s): remove the rule in the EC2 console now" % last)
 
 
-def run_on_host(cloud, instance_id, command, sleep=time.sleep, attempts=60, limit=300):
-    """Waits up to attempts x 5 s. The host stops the command after `limit` s even if this side is gone."""
+def run_on_host(cloud, instance_id, command, sleep=time.sleep, attempts=60, limit=300, wait=None,
+                clock=time.monotonic):
+    """Waits up to attempts x 5 s, and no longer than `wait` s of wall-clock time whatever the AWS calls take. The
+    host stops the command after `limit` s even if this side is gone."""
     sent = cloud("ssm", "send-command", "--instance-ids", instance_id, "--document-name", "AWS-RunShellScript",
                  body={"Parameters": {"commands": [command], "executionTimeout": [str(limit)]}})["Command"]["CommandId"]
+    give_up = None if wait is None else clock() + wait
     for _ in range(attempts):
+        if give_up is not None and clock() >= give_up:
+            break
         sleep(5)
         try:
             result = cloud("ssm", "get-command-invocation", "--command-id", sent, "--instance-id", instance_id)
@@ -86,7 +92,11 @@ def live_instance(cloud, run_id, record):
     return instance, group_id
 
 
-def issue(cloud, run_id, record, staging, sleep=time.sleep):
+def issue(cloud, run_id, record, staging, sleep=time.sleep, now=None):
+    launched = (record.get("deadlines") or {}).get("launched")
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if launched and now >= datetime.datetime.fromisoformat(launched) + LAST_ISSUE:
+        raise DeployError("too close to the teardown to issue a certificate")
     instance, group_id = live_instance(cloud, run_id, record)
     instance_id, ip = instance["InstanceId"], instance["PublicIpAddress"]
     group, cidr = group_and_owner(cloud, run_id, group_id)

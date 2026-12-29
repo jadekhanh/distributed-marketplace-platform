@@ -10,7 +10,7 @@ The first successful, verified deployment of a launch writes the health marker (
 replacement puts the previous release back. Volumes are never removed and migrations are never reversed.
 The last line of output is `REPORT {json}`; it holds no secret, account ID or address.
 """
-import argparse, datetime, fcntl, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+import argparse, contextlib, datetime, fcntl, json, os, pathlib, shutil, signal, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deadline, render_env, stack as stacks, tls
@@ -24,18 +24,47 @@ CONFIG = pathlib.Path("/etc/marketplace")
 FILES = ("docker-compose.yml", "docker-compose.prod.yml", "docker-compose.aws.yml", "docker-compose.proxy.yml")
 BUCKET = "jade-and-plushies-gang-marketplace"
 IMAGE_ROLE = "marketplace-catalog-images"
+# All measured from the launch. Manual teardown starts at minute 95 and nothing here is meant to be running then.
 FIRST_BY = datetime.timedelta(minutes=40)       # leaves time to report before the 45 minute power-off
-REPLACE_BEFORE = datetime.timedelta(minutes=90)  # manual teardown starts at 95
+REPLACE_STARTS_BEFORE = datetime.timedelta(minutes=70)
+REPLACE_ENDS_BY = datetime.timedelta(minutes=85)
+RESTORE_ENDS_BY = datetime.timedelta(minutes=93)  # including the restore's own diagnostics
 REPLACE_WITHIN = datetime.timedelta(minutes=15)
-RESTORE_SECONDS = 420  # on top of a failed replacement: ends by minute 97 at the latest
+RESTORE_SECONDS = 420
+DIAGNOSTIC_SECONDS = 60  # after a failed deployment or restore, and for the measurements after a success
 REPOSITORY_URL = "https://github.com/jadekhanh/distributed-marketplace-platform.git"
 UNITS = ("marketplace-aws-credentials.service", "marketplace-aws-credentials.timer")
 
 
+class OutOfTime(BaseException):
+    """Not an Exception: no retry loop, diagnostic or cleanup handler on the way out may take it for a failure it
+    can deal with."""
+
+
+@contextlib.contextmanager
+def within(seconds, what):
+    """A wall-clock bound on everything inside, whatever it is waiting for: subprocess.run kills its child when the
+    alarm interrupts it. Ends as a DeployError. Not nestable; main thread only."""
+    def expired(number, frame):
+        raise OutOfTime()
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
+        yield
+    except OutOfTime:
+        raise DeployError("out of time while %s" % what) from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def budget(marked, start, now):
     """Seconds this operation may take, or DeployError when it must not begin."""
-    end = start + REPLACE_BEFORE if marked else start + FIRST_BY
-    left = (min(end, now + REPLACE_WITHIN) if marked else end) - now
+    if marked and now >= start + REPLACE_STARTS_BEFORE:
+        raise DeployError("too late in the window to replace the release: none starts after minute %d"
+                          % (REPLACE_STARTS_BEFORE.total_seconds() // 60))
+    left = (min(start + REPLACE_ENDS_BY, now + REPLACE_WITHIN) if marked else start + FIRST_BY) - now
     if left.total_seconds() < 120:
         raise DeployError("too late in the window to %s" % ("replace the release" if marked else "deploy"))
     return left.total_seconds()
@@ -137,6 +166,18 @@ def registry_login(account, directory):
     return registry
 
 
+def compose_environment(login):
+    return {"PATH": os.environ["PATH"], "HOME": "/root", "DOCKER_CONFIG": login}
+
+
+def diagnose(stack):
+    try:
+        with within(DIAGNOSTIC_SECONDS, "collecting diagnostics"):
+            return stack.diagnostics()
+    except DeployError as e:
+        return "diagnostics incomplete: %s" % e
+
+
 def operate(action, manifest, say=print):
     """One deployment or rollback. Returns (report, succeeded)."""
     start = stacks.launched(STATE)
@@ -147,15 +188,19 @@ def operate(action, manifest, say=print):
         if not (marked and state.get("previous")):
             raise DeployError("there is no earlier release of this launch to go back to")
         manifest = state["previous"]
-    now = datetime.datetime.now(datetime.timezone.utc)
-    seconds = budget(marked, start, now)
-    require_same_migrations(manifest, state)  # before anything changes
-    if not marked:
-        stacks.clear_marker(STATE)
-    account, ip, secrets = prepare(command)
-    login = tempfile.mkdtemp(dir=str(RUN / "env"))
+    utc = lambda: datetime.datetime.now(datetime.timezone.utc)
+    now = utc()
+    end = now + datetime.timedelta(seconds=budget(marked, start, now))
+    left = lambda moment: (moment - utc()).total_seconds()
+    login = None
     try:
-        registry = registry_login(account, login)
+        with within(left(end), "preparing the host"):  # nothing running has been touched yet
+            require_same_migrations(manifest, state)
+            if not marked:
+                stacks.clear_marker(STATE)
+            account, ip, secrets = prepare(command)
+            login = tempfile.mkdtemp(dir=str(RUN / "env"))
+            registry = registry_login(account, login)
         images = str(STATE / "images.env")
 
         def apply(release, seconds):
@@ -163,20 +208,21 @@ def operate(action, manifest, say=print):
             variables.update(AWS_REGION=REGION, AWS_S3_BUCKET=BUCKET)
             write_private(images, "".join("%s=%s\n" % kv for kv in sorted(variables.items())), 0o600)
             stack = stacks.Stack(ROOT, [ROOT / f for f in FILES], [secrets, images],
-                                 env={"PATH": os.environ["PATH"], "HOME": "/root", "DOCKER_CONFIG": login}, say=say)
+                                 env=compose_environment(login), say=say)
             stack.deadline = time.monotonic() + seconds
             cafile = str(tls.TLS / "ca.pem")
             ask = lambda path, body: stacks.call(ip, path, body, cafile=cafile)
             try:
-                return stack.deploy(release, variables, ask), stack
+                with within(seconds, "deploying " + release["releaseTag"]):
+                    return stack.deploy(release, variables, ask), stack
             except DeployError as e:
-                e.diagnostics = stack.diagnostics()
+                e.diagnostics = diagnose(stack)
                 raise
 
         previous_ready = previous if marked and previous and previous != manifest else None
         save_state({"status": "deploying", "current": manifest, "previous": previous or state.get("previous")})
         try:
-            report, stack = apply(manifest, seconds)
+            report, stack = apply(manifest, left(end))
             if not marked:
                 stacks.write_marker(STATE, report)
         except DeployError as e:
@@ -186,9 +232,14 @@ def operate(action, manifest, say=print):
             report = {"release": manifest["releaseTag"], "commit": manifest["commit"], "failed": str(e)}
             save_state({"status": "failed", "current": manifest, "previous": previous_ready or state.get("previous")})
             if previous_ready:
-                say("putting %s back" % previous_ready["releaseTag"])
+                seconds = min(RESTORE_SECONDS,
+                              left(start + RESTORE_ENDS_BY) - DIAGNOSTIC_SECONDS)
                 try:
-                    report["restored"], _ = apply(previous_ready, RESTORE_SECONDS)
+                    if seconds < 120:
+                        raise DeployError("no time left to restore before minute %d"
+                                          % (RESTORE_ENDS_BY.total_seconds() // 60))
+                    say("putting %s back" % previous_ready["releaseTag"])
+                    report["restored"], _ = apply(previous_ready, seconds)
                 except DeployError as again:
                     say(getattr(again, "diagnostics", "")[-6000:])
                     report["restoreFailed"] = str(again)
@@ -200,19 +251,19 @@ def operate(action, manifest, say=print):
         save_state({"status": "ready", "current": manifest,
                     "previous": previous if previous != manifest else state.get("previous")})
         report["marker"] = "written" if not marked else "already present"
-        report["minutesSinceLaunch"] = round(
-            (datetime.datetime.now(datetime.timezone.utc) - start).total_seconds() / 60, 1)
+        report["minutesSinceLaunch"] = round((utc() - start).total_seconds() / 60, 1)
         stack.deadline = None
         try:  # measurements only: their failure must not turn a success into a failure
-            report["memory"] = stack.run(["docker", "stats", "--no-stream", "--format", "{{.Name}} {{.MemUsage}}"],
-                                         check=False).splitlines()
-            report["disk"] = stack.run(["df", "-h", "/"], check=False).splitlines()[-1:]
+            with within(DIAGNOSTIC_SECONDS, "measuring"):
+                report["memory"] = stack.run(["docker", "stats", "--no-stream", "--format",
+                                              "{{.Name}} {{.MemUsage}}"], check=False).splitlines()
+                report["disk"] = stack.run(["df", "-h", "/"], check=False).splitlines()[-1:]
         except DeployError:
             pass
         return report, True
     finally:
-        shutil.rmtree(login, ignore_errors=True)
-
+        if login:
+            shutil.rmtree(login, ignore_errors=True)
 
 def status():
     start = stacks.launched(STATE)

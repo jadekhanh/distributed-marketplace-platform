@@ -23,7 +23,7 @@ jobs:
     name: Deploy, check out, recover, upgrade, roll back (arm64)
     if: ${{ github.repository == 'jadekhanh/distributed-marketplace-platform' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90  # never run yet; downloads, three releases, recovery and an injected failure
     permissions:
       contents: read
       actions: read
@@ -72,6 +72,9 @@ jobs:
         run: |
           df -h /
           docker system df
+      - name: Remove the disposable registry
+        if: ${{ always() }}
+        run: docker rm -f -v registry || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:

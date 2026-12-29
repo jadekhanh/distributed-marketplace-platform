@@ -37,9 +37,7 @@ guard would accept any file as the health marker.
 
 ## 3. What a deployment does
 
-1. Refuse if too late: a first deployment must **start** before minute 38 and is cut off at minute 40; a replacement
-   must start before minute 88, has at most 15 minutes and ends by minute 90. Putting the previous release back after a
-   failed replacement may take 7 minutes more (minute 97 at the latest): start teardown regardless.
+1. Refuse if too late, by the limits in the table below (all from the original launch time).
 2. Renew the image credentials (systemd timer), read the secrets into tmpfs, create a private CA if there is no
    certificate, log in to ECR with a configuration that is deleted afterwards.
 3. Pull **every** image before touching anything running.
@@ -49,6 +47,30 @@ guard would accept any file as the health marker.
 
 Every command has a timeout, a repeat is harmless, and one deployment runs at a time. If your terminal is interrupted the
 command keeps running on the instance: `deploy.py status` shows what happened.
+
+### Time limits
+
+| Limit (minutes after launch) | What it bounds | Enforced by |
+|---|---|---|
+| 40 | a first deployment has finished (none starts after 38); health must be validated before 45 | `host.py` |
+| 70 | no `deploy` or `rollback` replacement starts after this; `deploy.py` does not even send the command | `host.py`, `deploy.py` |
+| 80 | no certificate issuance starts after this | `certificate.py` |
+| 85 | a replacement has finished, at most 15 minutes after it started | `host.py` |
+| 93 | putting the previous release back has finished, including its diagnostics | `host.py` |
+| 93.5 | Systems Manager kills the host command; `deploy.py` stops waiting 15 s later and releases the run's lock | `deploy.py` |
+| 95 | manual teardown | you |
+
+- Each limit is a wall-clock alarm around the whole stage, so a hung pull, login, readiness wait, request, retry loop or
+  diagnostic is cut off too. Host preparation counts against the same budget as the deployment.
+- A restore gets at most 7 minutes, less if minute 93 is nearer (60 s are kept for its diagnostics). With less than 2
+  minutes left it is not attempted and the report says `restoreFailed`: tear down.
+- A replacement that starts at minute 70 and fails at minute 85 still has its full 7 minutes: ended by 92, diagnostics by 93.
+- A command cut off outright (Systems Manager, a reboot) leaves the state `deploying`; a new `deploy` or `rollback` before
+  minute 70 repairs it.
+- `deploy.py` holds the lock that `teardown.py` needs. Do not start `status` just before minute 95; it can hold it for 2 minutes.
+- None of this has run on EC2. It is unit-tested with stubbed stages and shortened limits.
+
+The older limits (replacement start 88, restore to 97) were not real bounds: preparation and diagnostics were not counted.
 
 ### The health marker
 
@@ -115,7 +137,7 @@ With the private-CA fallback add `--cafile ca.pem` to `demo.py`.
   application images change and tokens stay valid.
 - A failed replacement, including a refused connection or an unreadable answer while checking it, puts the previous
   release back automatically and says so; if that also fails the report has
-  `restoreFailed`, and running `deploy` with the old manifest repairs it.
+  `restoreFailed`, and running `deploy` with the old manifest repairs it (only before minute 70).
 - Release 1 is never deployed.
 
 `rollback` returns to the release before the current one. After it, going forward again is a `deploy`.
@@ -146,12 +168,15 @@ tag `aws-release/3` → approve publishing → tag `aws-rehearsal/1`.
    throwaway registry unchanged.
 2. Deploy Release 2 with `stack.py`; write and accept the health marker; all nine services, MySQL, Kafka, Redis, nginx.
 3. The end-to-end checkout through nginx with a temporary CA (seller onboarding, buyers, product and inventory, cart,
-   order to CONFIRMED, payment and inventory evidence, Kafka events, notifications, dashboard, review), then
-   `demo.py`'s data with an image upload, then recovery scenarios F1–F8.
+   order to CONFIRMED, payment and inventory evidence, Kafka events, notifications, dashboard, review, and refusal of
+   anonymous requests and of a buyer writing to the catalog), then `demo.py`'s data with an image upload, then recovery
+   scenarios F1–F9 (F9: stock gone at reservation time).
 4. Upgrade to Release 3: digests, `platformRelease`, unchanged data fingerprint, the auth limit, everything re-read,
    a new order.
 5. Roll back to Release 2: the same checks, including the order made on Release 3.
-6. Remove the project. A separate job scans MySQL, Redis, Kafka, nginx and Certbot with a checksummed Grype.
+6. Upgrade again with an injected failure after the upgrade is verified: the real `host.operate` must put Release 2
+   back with nothing lost. Peak memory, CPU, disk and restarts are recorded per phase.
+7. Remove the project. A separate job scans MySQL, Redis, Kafka, nginx and Certbot with a checksummed Grype.
 
 | Stand-in | What it therefore does not show |
 |---|---|
@@ -159,7 +184,8 @@ tag `aws-release/3` → approve publishing → tag `aws-rehearsal/1`.
 | synthetic credentials file and random secrets | the instance role, role assumption, Parameter Store, tmpfs |
 | temporary CA on 127.0.0.1 | Let's Encrypt, port 80, the public address, the `/32` rule |
 | local registry | ECR authentication and permissions |
-| `deploy.py`, `host.py` | not run (unit tests only): Systems Manager, boot, systemd, deadlines |
+| `deploy.py` | not run (unit tests only): Systems Manager, lock, evidence |
+| `host.py` | only the replace-and-restore path, with host preparation, registry login and paths replaced; not boot, systemd or real deadlines |
 
 ## 7. Keeping Release 2's images past 2027-01-05
 

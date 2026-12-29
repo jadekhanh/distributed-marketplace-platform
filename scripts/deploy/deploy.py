@@ -22,6 +22,10 @@ ROOT = infra.ROOT
 REPOSITORY_URL = "https://github.com/jadekhanh/distributed-marketplace-platform.git"
 BRANCH = "origin/deployment/aws-marketplace"
 RELEASE_2 = "00b3c273bc0245e7306808d2a4c315fe7c30731b"
+# Minutes after the launch. This program holds the run's lock, which teardown.py needs at minute 95: nothing starts
+# after START_BEFORE, and the host command is killed and no longer waited for after COMMAND_ENDS.
+START_BEFORE = datetime.timedelta(minutes=70)
+COMMAND_ENDS = datetime.timedelta(minutes=93, seconds=30)
 
 
 def git(*args):
@@ -106,7 +110,22 @@ def keep_evidence(directory, run_id, action, output, now=None):
     return path
 
 
-def execute(cloud, a, record, save, source, manifest, sleep=time.sleep, check=check_schema):
+def command_seconds(action, record, now):
+    """How long the host command may run, or DeployError when it must not be sent."""
+    if action == "status":
+        return 120
+    launched = (record.get("deadlines") or {}).get("launched")
+    if not launched:
+        raise DeployError("the run record has no launch time, so the teardown window cannot be respected")
+    launched = datetime.datetime.fromisoformat(launched)
+    if now >= launched + START_BEFORE:
+        raise DeployError("minute %d has passed: deploy and rollback are over for this launch; tear down at 95"
+                          % (START_BEFORE.total_seconds() // 60))
+    return int(min(2400, (launched + COMMAND_ENDS - now).total_seconds()))
+
+
+def execute(cloud, a, record, save, source, manifest, sleep=time.sleep, check=check_schema, now=None):
+    limit = command_seconds(a.action, record, now or datetime.datetime.now(datetime.timezone.utc))
     instance, group_id = certificate.live_instance(cloud, a.run_id, record)
     group, cidr = certificate.group_and_owner(cloud, a.run_id, group_id)
     problems = infra.ingress_problems(group["IpPermissions"], cidr)
@@ -123,7 +142,7 @@ def execute(cloud, a, record, save, source, manifest, sleep=time.sleep, check=ch
     output, failure = "", None
     try:
         output = certificate.run_on_host(cloud, instance["InstanceId"], command, sleep,
-                                         attempts=520, limit=2400 if a.action != "status" else 900)
+                                         attempts=520, limit=limit, wait=limit + 15)
     except DeployError as e:
         failure, output = e, getattr(e, "output", "")
     path = keep_evidence(a.evidence, a.run_id, a.action, output)

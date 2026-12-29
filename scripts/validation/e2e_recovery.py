@@ -213,12 +213,34 @@ def missing_stock_record():
     return "order %s CANCELLED (not stuck PENDING), no charge" % order
 
 
+def insufficient_stock():
+    before = stock(C.product)
+    docker("stop", cname("kafka"))
+    try:
+        order = place(C.product, 2)  # passes the pre-check; the stock is gone before the reservation step
+        available = sql(INV, "SELECT available_quantity FROM inventory WHERE product_id=%s" % C.product)[0][0]
+        sql(INV, "UPDATE inventory SET available_quantity=1 WHERE product_id=%s" % C.product)
+    finally:
+        docker("start", cname("kafka"))
+    healthy("kafka")
+    try:
+        reaches(order, "CANCELLED")
+        check(payments(order) == [] and reservations(order) == [], "payments/reservations exist")
+        check(stock(C.product).startswith("1/"), "stock changed by a refused reservation: %s" % stock(C.product))
+    finally:
+        sql(INV, "UPDATE inventory SET available_quantity=%s WHERE product_id=%s" % (available, C.product))
+    check(stock(C.product) == before, "stock %s, was %s" % (stock(C.product), before))
+    return "order %s CANCELLED: not enough stock, no reservation, no charge" % order
+
+
 def invariants():
     check(not sql(INV, "SELECT 1 FROM inventory WHERE available_quantity<0 OR reserved_quantity<0"), "negative stock")
     open_res = sql(INV, "SELECT COUNT(*) FROM order_reservations WHERE status='RESERVED'")[0][0]
     reserved = sql(INV, "SELECT COALESCE(SUM(reserved_quantity),0) FROM inventory")[0][0]
     check(open_res == "0" and reserved == "0", "abandoned reservations=%s reserved=%s" % (open_res, reserved))
-    sold = sql(INV, "SELECT COALESCE(SUM(quantity),0) FROM order_reservations WHERE status='CONFIRMED'")[0][0]
+    # of this product only: the database may hold orders made before these scenarios (the rehearsal's)
+    sold = sql(INV, "SELECT COALESCE(SUM(quantity),0) FROM order_reservations WHERE status='CONFIRMED' "
+                    "AND product_id=%s" % C.product)[0][0]
     check(stock(C.product) == "%d/0" % (30 - int(sold)), "stock %s does not match %s sold" % (stock(C.product), sold))
     check(not sql(PAY, "SELECT order_id FROM payments GROUP BY order_id HAVING COUNT(*)>1"), "duplicate payments")
     orders = dict((r[0], r[1]) for r in sql(ORDER, "SELECT id,status FROM orders"))
@@ -243,6 +265,7 @@ def scenarios():
     step("F5 cancellation after confirmation", cancel_after_confirmation, needs=needs)
     step("F6 duplicate publication", duplicate_publication, needs=["F1 broker outage during checkout"])
     step("F7 inventory record missing at reservation time", missing_stock_record, needs=needs)
+    step("F9 insufficient stock at reservation time", insufficient_stock, needs=needs)
     step("F8 final invariants", invariants, needs=needs)
 
 
