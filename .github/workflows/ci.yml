@@ -45,6 +45,7 @@ jobs:
         run: |
           python3 scripts/ci/test_ci_checks.py
           python3 scripts/validation/test_diagnostics.py
+          python3 scripts/release/test_release.py
       - name: Migration versions and Kafka version
         run: python3 scripts/ci/check_repo.py
       - name: Compose, local and validation models

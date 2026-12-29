@@ -1,0 +1,5 @@
+{
+  "MYSQL_IMAGE": {"tag": "mysql:8.4", "reference": "mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea"},
+  "REDIS_IMAGE": {"tag": "redis:7", "reference": "redis@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669"},
+  "KAFKA_IMAGE": {"tag": "apache/kafka:3.9.1", "reference": "apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed"}
+}

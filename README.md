@@ -828,7 +828,7 @@ Current limitations:
 
 ### Continuous integration
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests to `main`, pushes to `main` and `deployment/aws-marketplace`, and on manual dispatch. It publishes and deploys nothing.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pull requests to `main`, pushes to `main` and `deployment/aws-marketplace`, and on manual dispatch. It publishes and deploys nothing; publishing is a separate workflow, below.
 
 | Job | Runner | What it does | Docker |
 |---|---|---|---|
@@ -861,6 +861,7 @@ Local equivalents (Java 21; Docker where marked above):
 
 ```bash
 python3 scripts/ci/test_ci_checks.py && python3 scripts/validation/test_diagnostics.py
+python3 scripts/release/test_release.py
 python3 scripts/ci/check_repo.py
 scripts/validation/validate-network.sh config && python3 scripts/validation/check_prod_compose.py
 GITLEAKS=/path/to/gitleaks scripts/ci/scan_secrets.sh
@@ -875,7 +876,29 @@ python3 scripts/validation/kafka_persistence.py
 
 **Diagnostics.** The job summary lists counts per module and plugin, and failed test names with exception types. The only artifact is that summary, kept 7 days. Surefire XML and service logs are not uploaded because they can contain tokens; reproduce locally with the commands above.
 
-**Security.** The workflow token is `contents: read`, no job has `id-token: write` or any secret, checkouts do not keep credentials, pull requests use `pull_request` (never `pull_request_target`), and no event data is interpolated into shell commands. Actions are pinned to commit SHAs; the actionlint and gitleaks downloads are checksum-verified. The scan uses gitleaks' default rules with no exceptions. Those rules do **not** flag the low-entropy default credentials that older commits contain (for example the former `k8s/secret.yaml`); treat every value from history as public and never reuse one.
+**Security.** The CI workflow token is `contents: read`, no job has `id-token: write` or any secret, checkouts do not keep credentials, pull requests use `pull_request` (never `pull_request_target`), and no event data is interpolated into shell commands. Actions are pinned to commit SHAs; the actionlint and gitleaks downloads are checksum-verified. The scan uses gitleaks' default rules with no exceptions. Those rules do **not** flag the low-entropy default credentials that older commits contain (for example the former `k8s/secret.yaml`); treat every value from history as public and never reuse one.
+
+### Release images
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) publishes the nine `linux/arm64` images to private Amazon ECR. **It has never run; no image has been published.**
+
+Trigger: pushing a protected tag `aws-release/<number>`, nothing else.
+
+1. **Gate:** the tag still points at the pushed commit, the commit is on `deployment/aws-marketplace`, and the newest CI push run for exactly that commit succeeded, including every required job and step.
+2. **Build** (no AWS access): builds the images as OCI archives, checks each archived image and the JAR inside it, then starts all nine together with MySQL, Redis and Kafka under the production overlay.
+3. **Publish** (environment `aws-publish`, reviewer approval, GitHub OIDC): pushes the archived bytes and builds nothing. Tags are `sha-<commit>`; an existing tag is accepted only if its digest is identical.
+4. **Record:** once all nine digests are confirmed in ECR, attaches `release-manifest.json` (digests only, no account data) to a GitHub release for the tag.
+
+To retry a failed publish, use **Re-run failed jobs** (within 7 days), which reuses the same archives. A full re-run rebuilds different bytes and is refused if any tag was already pushed; release a new commit instead.
+
+To deploy, the image variables of the production overlay are rendered from a manifest:
+
+```bash
+gh release download aws-release/1 --pattern release-manifest.json
+AWS_ACCOUNT_ID=<12 digits> python3 scripts/release/manifest.py render release-manifest.json
+```
+
+Details and limits: [docs/aws-deployment-plan.md](docs/aws-deployment-plan.md), "Image publishing".
 
 ### Networking (Docker Compose)
 

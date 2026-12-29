@@ -1,26 +1,30 @@
-# AWS deployment plan (PROPOSED)
+# AWS deployment plan
 
-> **Status: PROPOSED architecture. Nothing described here has been created or deployed.**
-> No AWS account was queried. Prices were read from public AWS price lists on 2026-12-28.
-> Code baseline: branch `deployment/aws-marketplace`, commit `b7357be`, plus the Task 15 hardening and Task 16 CI committed after it.
-> Sections 2.3, 2.4, 4 and 9 reflect Task 15; see README for settings. None of it has run on AWS.
+> **Status (2026-12-28): partly provisioned, nothing deployed.** See the table below for what is real.
+> This is a temporary educational portfolio deployment, not a continuously hosted production application.
+
+| Item | State |
+|---|---|
+| Application, production Compose overlay, CI | implemented; CI **GitHub-verified** (484 tests on `8ddfa89`) |
+| GitHub OIDC provider, publishing role and boundary, nine ECR repositories | **provisioned and verified in AWS**; the repositories are empty |
+| GitHub environment `aws-publish`, tag ruleset `aws-release/*` | configured |
+| Release workflow and its checks (section 10.1) | implemented, **locally verified only**; never run |
+| Full-stack rehearsal, EC2, S3 changes, HTTPS, deployment, teardown | **proposed**; nothing exists |
 
 Labels used below: **Measured** (observed on the development machine), **Estimate** (calculated or judged),
 **Published** (from vendor price lists or documentation), **Unverified** (general knowledge not confirmed for this plan).
 
-## 1. Recommendation
+## 1. Constraints and recommendation
 
-Run the whole system on **one temporary ARM64 EC2 instance (`t4g.xlarge`, 4 vCPU, 16 GiB) with Docker Compose**, in `us-east-1`:
+- **Live window: at most 2 hours** of EC2 runtime, then complete teardown. All preparation happens before launch.
+- **Spending target: USD 5** for the whole project. Existing account-wide budget alerts are reused; no new budget.
+- No domain purchase, no load balancer, NAT gateway or managed data services, no automatic ECR lifecycle policy.
+
+Run the whole system on **one temporary ARM64 EC2 instance (`t4g.xlarge`, 4 vCPU, 16 GiB, Unlimited CPU credits) with Docker Compose** in `us-east-2`:
 nine services, MySQL 8.4, Kafka 3.9.1, Redis 7 and an HTTPS reverse proxy. Images come from private ECR pinned by digest,
-GitHub Actions authenticates with OIDC, administration is through SSM, and the instance is torn down after each demo window.
+GitHub Actions authenticates with OIDC, and administration is through SSM.
 
-Why:
-- It is the simplest shape that runs all nine services with the real Kafka, MySQL and Redis behaviour.
-- It reuses the Compose topology that staged end-to-end tests exercised.
-- Estimated cost is about $4 per day and $108 per 30 days if left running.
-- The tested images are ARM64, the same architecture as Graviton.
-
-What it does not give: high availability, horizontal scaling, or managed backups. It is a portfolio deployment, not a production system.
+It does not give high availability, horizontal scaling or backups.
 
 ## 2. Current system inventory
 
@@ -68,17 +72,19 @@ Health endpoints: `/actuator/health/liveness` and `/actuator/health/readiness` (
 ### 2.4 S3
 
 Catalog uses `PutObject` only, under `products/{id}/{uuid}.{jpg|png}`, through the AWS SDK default credential chain.
-Only verified JPEG and PNG up to 5 MB are accepted. The default region is `us-east-2`; this plan sets
-`AWS_REGION=us-east-1` and a new bucket name.
+Only verified JPEG and PNG up to 5 MB are accepted. The default region is `us-east-2`.
 
-**Proposed: private bucket with short-lived presigned GET URLs.** Today the database stores full public-style URLs
+**Decided:** reuse the existing bucket in `us-east-2`, writing only under `deployment/products/`. The bucket and its existing objects are preserved.
+The code still writes `products/...`, so Task 19 must make the prefix configurable.
+
+**Proposed: private uploads with short-lived presigned GET URLs.** Today the database stores full public-style URLs
 (`product_images.url`), which would return 403 from a private bucket. Task 19 needs to:
 
 1. Add a new migration with a nullable `object_key`; store the key for uploads. Keep `url` for external links.
-2. Sign at read time (`S3Presigner`, for example 15 minutes) wherever images are returned: GraphQL and the upload response.
+2. Sign at read time (`S3Presigner`, about 10 minutes), only keys under `deployment/products/<that product id>/` and never a seller-supplied URL, wherever images are returned: GraphQL and the upload response.
 3. Keep signed URLs out of the Redis product cache: cache the key and sign after reading.
 4. Remember that a URL signed with role-session credentials expires no later than that session.
-5. Grant the catalog credential `s3:GetObject` as well as `s3:PutObject` on `products/*` (signing uses the signer's rights).
+5. Grant the catalog credential `s3:GetObject` as well as `s3:PutObject` on `deployment/products/*` (signing uses the signer's rights).
 6. Decide whether sellers may still set arbitrary external URLs in `createProduct` and `updateProduct`.
 7. Convert any existing rows that hold bucket URLs, and evict cached products.
 
@@ -109,28 +115,13 @@ The MySQL container also needs the root password and all 18 account passwords. A
   `build:` sections, image tags not pinned by digest, secrets as environment variables.
 - **Kubernetes manifests:** present, never deployed; no Kafka volume, `latest` tags with `imagePullPolicy: Never`.
 - **GitHub Actions (Task 16; [first green run](https://github.com/jadekhanh/distributed-marketplace-platform/actions/runs/52404629958) on `85e5544`):** full `mvn clean verify` and packaged-JAR smoke on ARM64 with Kafka 3.9.1,
-  static, secret and Kafka persistence jobs, one aggregate check. No image builds or deployment.
+  static, secret and Kafka persistence jobs, one aggregate check. Image publishing is a separate workflow (section 10.1); nothing deploys.
 
 ## 3. Architecture options
 
-Costs are 30-day on-demand estimates in us-east-1 and exclude tax and domain registration.
-
-| | A. One EC2, all in Compose | B. EC2 apps + managed data | C. ECS | D. EKS |
-|---|---|---|---|---|
-| Estimated 30-day cost | **~$108** | ~$133 (RDS only) to ~$165 (RDS, ElastiCache, MSK) | ~$300 (Fargate, managed data) | ~$200 or more (2 nodes, data in cluster) |
-| Main cost drivers | instance | instance, MSK brokers, RDS | 9 tasks, MSK, ALB, public IPv4 | control plane ($73), nodes, ALB |
-| Operational complexity | low | medium | medium to high | high |
-| CPU and memory | 4 vCPU / 16 GiB shared | 2–4 vCPU / 8–16 GiB plus data services | 9 × 0.5 vCPU / 1 GB (slow JVM startup likely) | at least 2 × large nodes |
-| Networking | one public IP, security group | VPC subnets, service security groups | ALB, service discovery, public IPs or NAT | VPC CNI, ingress, load balancer |
-| Persistent storage | EBS, self-managed | RDS managed; Kafka on EBS or MSK | managed services needed | EBS CSI volumes |
-| Security boundary | containers on one host | data isolated by service | task role per service | pod identity, network policy |
-| Deploy and rollback | replace digests, restart | same, plus data-service changes | task-definition revisions | manifests, rollouts |
-| Failure domain | whole system | host, or a managed service | per task; data services separate | per pod; more moving parts |
-| Temporary portfolio use | **best** | acceptable | heavy | poor |
-| Path to production | limited | reasonable step | good | good if a team needs Kubernetes |
-
-ECS on EC2 has no control-plane fee but keeps the instance cost and adds task definitions and service discovery. It is the natural next step
-if per-service IAM roles matter. The existing Kubernetes manifests are not a reason to choose EKS.
+One EC2 host with Compose was chosen over EC2 with managed data services, ECS and EKS. The alternatives add cost and set-up time
+that a two-hour demonstration cannot use: managed databases and brokers, a load balancer or a control plane.
+ECS is the natural next step if per-service IAM roles ever matter. The existing Kubernetes manifests are not a reason to choose EKS.
 
 ## 4. Proposed design
 
@@ -159,7 +150,7 @@ flowchart TB
   ssmc --> agent
   ecr -- pull by digest --> ec2
   agent --> ps[(Parameter Store)]
-  pub -- catalog only, PutObject --> s3[(S3 products/)]
+  pub -- catalog only, PutObject --> s3[(S3 deployment/products/)]
   sched[EventBridge Scheduler] -- terminate at deadline --> ec2
 ```
 
@@ -182,8 +173,8 @@ The proxy allows an explicit list and returns 404 for everything else:
 Use exact-match locations, not prefixes. Add per-IP rate limits (stricter on auth), a request body limit (the upload default is 1 MB), and TLS.
 nginx with certbot is suggested because rate limiting is built in; Caddy is an alternative with simpler TLS.
 
-TLS needs a certificate. A domain name is the straightforward route. Let's Encrypt also issues
-[certificates for IP addresses](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability.html) valid about six days; client tooling support is unverified.
+TLS uses a Let's Encrypt [certificate for the instance's IP address](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability.html) (valid about six days), since no domain is bought.
+Client tooling support is **unverified**: rehearse against the staging service first.
 
 ### 4.2 Credential isolation on a shared host
 
@@ -191,8 +182,8 @@ Containers on one host can otherwise read the instance role from the metadata se
 
 1. Require IMDSv2 with **hop limit 1**, which [blocks containers on a bridge network](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-new-instances.html).
    Add a `DOCKER-USER` firewall rule for `169.254.169.254` as a second layer.
-2. The instance role may pull from the project ECR repositories, use SSM, read `/marketplace/*` parameters, write logs,
-   and assume one **image role** limited to `s3:PutObject` and `s3:GetObject` on `arn:aws:s3:::<bucket>/products/*`.
+2. The instance role may pull from the project ECR repositories, use SSM, read `/marketplace/*` parameters,
+   and assume one **image role** limited to `s3:PutObject` and `s3:GetObject` on `arn:aws:s3:::<bucket>/deployment/products/*`.
 3. A host systemd timer assumes the image role every 30–45 minutes and atomically writes a credentials file into a `tmpfs` directory,
    readable by UID 10001.
 4. Only catalog-service mounts that directory (read-only) and sets `AWS_SHARED_CREDENTIALS_FILE`.
@@ -220,13 +211,22 @@ Secrets remain visible to anyone with Docker access on the host. Values are neve
 - Compose dependency order is not reapplied after a host reboot. Use a systemd unit for boot ordering and verify reboot behaviour.
 - A deployment succeeds only if every service is ready and a smoke checkout reaches CONFIRMED.
 
-### 4.5 Automatic teardown safeguard
+### 4.5 Teardown safeguards
 
-Two independent mechanisms, both created with the instance:
-- an EventBridge Scheduler one-time schedule that terminates the instance at a chosen deadline;
-- a host shutdown timer, with instance-initiated shutdown behaviour set to *terminate*.
+All times are minutes after the **original** EC2 launch time.
 
-Add an AWS Budgets alert before any other resource exists.
+| Minute | Action |
+|---|---|
+| 45 | abort and tear down if the full stack is not healthy |
+| 95 | manual teardown begins, after evidence has been saved |
+| 110 | host timer terminates the instance (instance-initiated shutdown behaviour: *terminate*) |
+| 115 | independent EventBridge Scheduler one-time schedule terminates it |
+| 120 | termination verified |
+
+Both automatic deadlines are absolute times derived once from the launch time, so a reboot cannot postpone them:
+the host writes its deadline to disk at first boot, and the schedule is an `at(launch + 115 min)` expression.
+If the schedule cannot be created, terminate at once. Do not stop and start the instance.
+The scheduler needs its own role, to be created by the owner before launch.
 
 ## 5. Network exposure matrix
 
@@ -275,79 +275,46 @@ Graviton startup times are unknown and likely slower per core.
 (1.6 vCPU sustained), earns 96 credits per hour and starts in
 [unlimited mode with no launch credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode-concepts.html).
 Startup is therefore not throttled, but use above baseline is billed at $0.04 per vCPU-hour when not covered by credits.
-If all four vCPUs stayed at 100%, the surcharge would be about $69 per 30 days. Alarm on CPU surplus credits.
-If sustained load is expected, use `m7g.xlarge` (non-burstable, about $21 more per 30 days).
+If all four vCPUs stayed at 100% for the whole 2-hour window, the surcharge would be about $0.19.
 
-### 6.3 ARM64 or x86-64
+### 6.3 ARM64
 
-ARM64 matches every image tested so far and costs less. The base images are multi-architecture, but an x86-64 choice
-(`t3.xlarge`, `t3a.xlarge`) would require building and testing images that have never been run. Build on a native ARM64 runner;
-[GitHub offers these for private repositories](https://github.blog/changelog/2026-01-29-arm64-standard-runners-are-now-available-in-private-repositories)
-(2 vCPU, 8 GB, billed against minutes).
+ARM64 matches every image tested so far and costs less than x86-64, which has never been built or tested.
 
 ### 6.4 Storage
 
 **50 GB gp3** root volume with default performance (Estimate): OS and Docker ~8 GB; current and rollback images ~10 GB;
-MySQL and Kafka a few GB; bounded logs under 1 GB; the rest is headroom. Set Kafka retention by size as well as time, and alarm at 70% disk use.
+MySQL and Kafka a few GB; bounded logs under 1 GB; the rest is headroom.
 
 ## 7. Cost
 
-Assumptions: one `t4g.xlarge`; 50 GB gp3; one public IPv4; 5.4 GB in ECR (three releases of nine ~0.2 GB images, ignoring layer sharing);
-1 GB S3; 1 GB of logs, five alarms and three custom metrics per 30 days; 5 GB data out per 30 days; 720-hour month;
-no free tier, credits or reservations.
+One 2-hour window, published on-demand prices (same in `us-east-1` and `us-east-2` for these items), no free tier or credits.
 
-| Item (USD) | 6 h | 24 h | 72 h | 7 d | 30 d |
-|---|---|---|---|---|---|
-| EC2 `t4g.xlarge` @ $0.1344/h | 0.81 | 3.23 | 9.68 | 22.58 | 96.77 |
-| EBS gp3 @ $0.08/GB-month | 0.03 | 0.13 | 0.40 | 0.93 | 4.00 |
-| Public IPv4 @ $0.005/h | 0.03 | 0.12 | 0.36 | 0.84 | 3.60 |
-| ECR @ $0.10/GB-month | 0.00 | 0.02 | 0.05 | 0.13 | 0.54 |
-| S3 @ $0.023/GB-month plus requests | 0.00 | 0.00 | 0.00 | 0.01 | 0.03 |
-| CloudWatch | 0.02 | 0.06 | 0.19 | 0.44 | 1.90 |
-| Data out @ $0.09/GB | 0.00 | 0.02 | 0.04 | 0.11 | 0.45 |
-| Secrets (standard parameters) | 0 | 0 | 0 | 0 | 0 |
-| Route 53 zone, if used (not prorated) | 0.50 | 0.50 | 0.50 | 0.50 | 0.50 |
-| Load balancer, NAT gateway | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **~1.39** | **~4.08** | **~11.23** | **~25.53** | **~107.79** |
+| Item | USD |
+|---|---|
+| EC2 `t4g.xlarge`, 2 h at $0.1344/h | 0.27 |
+| CPU surplus credits, worst case | 0.19 |
+| 50 GB gp3 at $0.08/GB-month, 2 h | 0.01 |
+| Public IPv4 at $0.005/h | 0.01 |
+| Data out, under 1 GB | up to 0.09 |
+| ECR at $0.10/GB-month, about 4 GB (**Estimate**) for a few days | about 0.05 |
+| S3 demo objects and requests | under 0.01 |
+| **Total** | **about 0.65** |
 
-| Alternative instance, same other items | 6 h | 24 h | 72 h | 7 d | 30 d |
-|---|---|---|---|---|---|
-| `t4g.large` (8 GiB) | 0.99 | 2.46 | 6.39 | 14.24 | 59.40 |
-| `m7g.xlarge` | 1.57 | 4.77 | 13.30 | 30.37 | 128.52 |
-| `t3a.xlarge` (x86-64) | 1.49 | 4.46 | 12.38 | 28.22 | 119.31 |
-| `t3.xlarge` (x86-64) | 1.59 | 4.84 | 13.53 | 30.91 | 130.83 |
-| `t4g.2xlarge` (32 GiB) | 2.20 | 7.30 | 20.91 | 48.11 | 204.56 |
-| Possible CPU surplus, worst case `t4g.xlarge` | +0.58 | +2.30 | +6.91 | +16.13 | +69.12 |
-
-Not included: tax; domain registration (**Unverified**, typically $10–20 per year); CI minutes; EBS snapshots ($0.05/GB-month).
-ECR-to-EC2 transfer within a region being free is **Unverified** here.
-
-**Still billing after the instance is stopped:** EBS volume, Elastic IP (same $0.005/h), ECR, S3, snapshots, CloudWatch logs and alarms,
-Route 53 zone, any Secrets Manager secrets.
-**Still billing after termination:** all of the above except volumes deleted on termination; an allocated Elastic IP keeps billing until released.
-
-Sources: AWS public price list files (`https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/<offer>/current/us-east-1/index.csv`),
-retrieved 2026-12-28. Publication dates: AmazonEC2 2026-12-28; AmazonVPC 12-14; AmazonS3 12-14; AmazonCloudWatch 12-17;
-AWSDataTransfer 12-16; AmazonRDS 12-18; AmazonElastiCache 12-24; AmazonMSK 12-07; AmazonECS 12-10; AmazonEKS 12-15;
-AmazonECR, AWSSecretsManager, AWSELB, AmazonRoute53 12-10. See also [EC2 on-demand](https://aws.amazon.com/ec2/pricing/on-demand/)
-and [VPC pricing](https://aws.amazon.com/vpc/pricing/).
+Not included: tax. **ECR keeps billing (about $0.40 a month at 4 GB) until the images are deleted**, since there is no lifecycle policy.
 
 ## 8. Resource inventory
 
-| Resource | Purpose | Lifetime |
+| Resource | State | At teardown |
 |---|---|---|
-| Budget and alert | spending guard | permanent |
-| GitHub OIDC provider; publish role and deploy role | CI access without keys | permanent (free) |
-| Instance role and profile; S3 image role | runtime access | permanent (free) |
-| 9 ECR repositories with lifecycle policy (keep 3) | images | permanent, small cost |
-| S3 bucket with lifecycle and ownership controls | product images | per owner decision |
-| `/marketplace/*` parameters | secrets | permanent or per window |
-| VPC or default VPC, subnet, security group | network | permanent (free) |
-| EC2 instance and EBS volume | runtime | **per demo window** |
-| Elastic IP (only if a stable address is needed) | DNS target | release at teardown |
-| DNS record or zone, certificate | TLS | per owner decision |
-| Log group (7-day retention), alarms | monitoring | per window |
-| Scheduler schedule and its role | auto-terminate | per window |
+| Nine ECR repositories and their images | exist, empty | delete |
+| GitHub OIDC provider, `marketplace-gha-publish`, `marketplace-publish-boundary` | exist | delete |
+| Identity Center permission set `MarketplaceFoundation` | exists, unassigned | delete |
+| Instance, deploy, S3 and scheduler roles | not created | delete |
+| EC2 instance and EBS volume, security group, schedule | not created | delete |
+| Parameters under `/marketplace/*` | not created | delete |
+| Objects under `deployment/products/` | not created | delete |
+| S3 bucket and its earlier objects, default VPC, account budgets | pre-existing | **keep** |
 
 ## 9. Deployment blockers and risks
 
@@ -358,7 +325,7 @@ Classes: **1** must fix before deployment, **2** must validate on AWS, **3** acc
 |---|---|---|---|
 | 1 | Kafka persistence | done locally | Named volume; recreation tested. Still verify across an EC2 reboot (**2**) |
 | 2 | HTTP timeouts | done locally | Bounded and configurable; no retries. Values are untuned (**2**) |
-| 3 | Production Compose overlay | prepared | Rendered and checked, never started (**2**). Boot ordering is still open (**1**, Task 22) |
+| 3 | Production Compose overlay | prepared | Rendered and checked; the release build starts it on a runner, which has not happened yet (**2**). Boot ordering is still open (**1**, Task 22) |
 | 4 | No HTTPS proxy, route allow-list or rate limiting | **1** | Task 21 |
 | 5 | No per-container AWS credential isolation | **1** | Section 4.2, Task 19 |
 | 6 | Images are not readable from a private bucket | **1** | Presigned URLs, section 2.4, Task 19. Upload validation is done |
@@ -367,7 +334,7 @@ Classes: **1** must fix before deployment, **2** must validate on AWS, **3** acc
 | 9 | Credential file reload by the SDK; hop limit behaviour | **2** | |
 | 10 | Outbox late delivery and retries (FAILED rows retried every 15 min, up to 96 times) | **2**, then **3** | Exercise a Kafka outage; delivery is at-least-once, not exactly-once |
 | 11 | Remote calls inside transactions | checkout fixed; **3** for seller, review and product writes; **4** to redesign | A timed-out write can leave two services disagreeing. Watch pool exhaustion |
-| 12 | Stuck orders only logged; DLQ has no alert | **3** | Add log and topic-depth alarms during monitoring work; automated handling is **4** |
+| 12 | Stuck orders only logged; DLQ has no alert | **3** | Check logs and topic depth during the live window; automated handling is **4** |
 | 13 | Manual reconciliation | **3** | Write a runbook; tooling is **4** |
 | 14 | Payments are simulated | **3** | State it in the demo; real processing is out of scope |
 | 15 | `placeOrder` requires `idempotencyKey` (breaking) | **3** | No deployed clients; demo scripts must send it |
@@ -402,58 +369,83 @@ timeout values under real load, and all nine services running together.
 
 ## 10. Deployment sequence (Tasks 15–24)
 
-| Task | Work | Depends on | Done when |
+| Task | Work | State / done when |
+|---|---|---|
+| 15 | pre-deployment fixes | done |
+| 16 | CI | done, green on GitHub |
+| 17 | AWS foundation: OIDC, publishing role, ECR | done |
+| 18 | image publishing (10.1) | workflow implemented; done when two releases have nine verified digests each |
+| — | full-stack ARM64 rehearsal (10.2) | **required before EC2 launch** |
+| 19 | S3 prefix, presigned reads, secrets, image role | policy denies access outside `deployment/products/`; presigned reads work |
+| 20 | network and EC2: IMDSv2, SSM, volume, safeguards | SSM works, no port 22, containers cannot reach metadata, both deadlines tested |
+| 21 | HTTPS proxy, certificate, allow-list, limits | allowed routes answer; internal, actuator and unknown paths return 404 |
+| 22 | deploy and rollback automation | health-gated deploy and rollback rehearsed |
+| 23 | the live window: validation, rollback demonstration, evidence | within the 2-hour limit |
+| 24 | teardown and cost verification | resources removed, billing checked days later, sanitized evidence in README |
+
+**Evidence to keep, saved before teardown** (no account ID, ARNs, public IP, tokens or secrets): release manifests, CI and release runs,
+health of all services, a confirmed order trace across the saga, blocked-path checks, the rollback demonstration, cost and teardown confirmation.
+
+### 10.1 Image publishing (`release.yml`; implemented, never run)
+
+Releases come from `deployment/aws-marketplace` without merging into `main`.
+
+```mermaid
+flowchart LR
+  tag[push aws-release/N] --> gate --> build["build (arm64, no AWS)"] --> approve{{reviewer approves}} --> publish["publish (OIDC)"] --> record
+```
+
+| Job | Permissions | Does |
+|---|---|---|
+| gate | `contents: read`, `actions: read` | tag syntax; tag (annotated or not) resolves to the pushed commit; commit is on the branch; newest CI push run of `ci.yml` for that SHA succeeded with every required job and step |
+| build | `contents: read` | builds nine images one after another; inspects each OCI archive and its JAR; starts all nine under the production overlay |
+| publish | `contents: read`, `id-token: write`, environment `aws-publish` | verifies archives and tag, assumes the role, checks all nine tags, pushes, verifies all nine digests, writes the manifest |
+| record | `contents: write`, no AWS | checks the manifest against this run's commit and digests, then attaches it to a GitHub release |
+
+**Decisions**
+- *One sequential build job, not a matrix.* The Maven cache mount is filled once; a matrix would download dependencies nine times
+  and still need the images moved between jobs. No cache is restored from other runs.
+- *The publish job builds nothing.* It pushes the validated OCI archives with `skopeo --preserve-digests`, so ECR holds the bytes that were checked.
+- *Immutable tags `sha-<commit>`.* All nine are looked up before any push. An existing tag passes only if its digest equals this run's archive;
+  otherwise nothing is pushed. Nothing is deleted or overwritten. Only **Re-run failed jobs** (within the 7-day artifact retention) resumes a partial release.
+- *The manifest holds digests, not registry URIs*, so it can be kept publicly. `manifest.py render` adds the account ID at deploy time and also pins MySQL, Redis and Kafka.
+  A release is complete only if this file exists with all nine.
+
+**What is public.** The repository is public, so:
+
+| Item | Contents | Who can read it | Kept |
 |---|---|---|---|
-| 15 | **Pre-deployment fixes** (local): HTTP timeouts, Kafka volume, production Compose overlay, upload validation | — | done; see README |
-| 16 | **CI**: unit and integration tests, packaged-JAR smoke, static and secret checks on Kafka 3.9.1 | 15 | done for `85e5544`; a release needs its own green run |
-| 17 | **AWS foundation**: budget, IAM, OIDC, ECR | owner approval | a workflow gets a role with no stored keys; other refs are refused |
-| 18 | **Image publishing** (section 10.1): build on ARM64, push, record a digest manifest per release | 16, 17 | nine digests recorded |
-| 19 | **S3 and secrets**: bucket, policies, parameters, image role | 17 | policy denies access outside `products/`; presigned reads work |
-| 20 | **Network and EC2**: security group, IMDSv2, SSM, volume, teardown safeguard | 17, 19 | SSM works, no port 22, containers cannot reach metadata, schedule tested |
-| 21 | **HTTPS routing**: proxy, certificate, allow-list, limits | 20 | allowed routes answer; internal, actuator and unknown paths return 404 |
-| 22 | **Deploy automation and rollback** | 18, 20, 21 | health-gated deploy and one rehearsed rollback |
-| 23 | **Full-stack validation and monitoring**: E2E, recovery, restart, reboot, logs, alarms | 22 | repeated clean runs; failures diagnosed from captured evidence |
-| 24 | **Cost verification, teardown, evidence** | 23 | resources removed, billing checked a few days later, sanitized evidence in README |
+| artifact `release-images` | the nine image archives (compiled application, public base images) | any signed-in GitHub user | 7 days |
+| artifact `release-manifest` | commit, run links, digests | any signed-in GitHub user | 7 days |
+| GitHub release asset | the same manifest | anyone | until deleted |
+| job logs and summaries | build output, image digests; on a failed start, container logs with synthetic credentials | any signed-in GitHub user | repository log retention |
 
-OIDC trust policy: require `aud = sts.amazonaws.com` and a `sub` restricted to this repository and a protected environment or branch.
-[Check the actual subject format](https://docs.github.com/actions/deployment/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services),
-since newer repositories may include immutable owner and repository IDs.
+No `.env`, AWS credential or local file is in them: the build context is a clean checkout filtered by `.dockerignore`, and the account ID is masked.
 
-**Evidence to keep** (sanitized: no account ID, ARNs, public IP, tokens or secrets): commit and digest manifest, CI run, health status of all
-services, a confirmed order trace across the saga, the blocked-path checks, the rollback rehearsal, cost report and teardown confirmation.
+**If the record job fails** the images stay published. Re-run failed jobs, or create the release by hand from the manifest artifact or log
+(the job summary prints the commands). `GITHUB_TOKEN` may be refused (403) for a commit that changes workflow files; this is reported by
+users, not documented by GitHub, and is **unverified** here.
 
-### 10.1 Publishing only verified commits (design for Task 18, not implemented)
+**Trust boundary.** The workflow and its checks run from the tagged commit. What protects a release is who can push to the repository and create
+`aws-release/*` tags, plus the reviewer's approval; today that is one person, who may approve their own run.
 
-The temporary AWS release is made from `deployment/aws-marketplace`, **without merging into `main` first**:
+**Limits.** Images are rebuilt from the verified commit, not from the JARs CI tested; image checks are static inspection and startup, not the test suite.
+Maven dependencies are not checksum-locked. Base images and the Dockerfile frontend are pinned by digest, so updates are manual.
+The build needs an estimated 9 GB of disk and stops early below 12 GB free; a standard runner guarantees 14 GB in total (**Published**). ECR scan results do not block a release,
+and basic scanning covers operating system packages only.
+`order-service` packages an inactive `application-dev.yml` that names the bucket.
 
-1. Validate the deployment branch: a push run on it ends with **CI passed**.
-2. Deploy one commit that the owner has explicitly authorized and that CI has verified.
-3. Collect the deployment evidence.
-4. Tear down the temporary infrastructure.
-5. Final documentation and review.
-6. Merge into `main` only after a separate owner approval.
+### 10.2 Full-stack rehearsal (proposed, before any EC2 launch)
 
-How `release.yml` would enforce step 2:
+A separate workflow on `ubuntu-24.04-arm` with **no AWS credentials**, so the publishing role needs no new permission and nothing pulls from ECR:
 
-1. It is triggered by pushing a tag `aws-release/<n>` to the authorized commit. A tag push uses the workflow file of the tagged
-   commit, so it works while the file exists only on the deployment branch. `workflow_dispatch` would not:
-   [GitHub offers it only for workflow files on the default branch](https://docs.github.com/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
-2. A first job with `permissions: actions: read, contents: read` stops unless the tagged `github.sha` is on
-   `deployment/aws-marketplace` and `ci.yml` has a successful run for exactly that SHA with event `push` on that branch.
-   A green pull-request run is not enough: it tested a merge commit.
-3. The publish job alone gets `id-token: write`, inside an `aws-release` environment that requires the owner's review and
-   admits only `aws-release/*` tags. The AWS trust policy accepts only that environment's `sub`.
-4. It checks out that SHA, builds the nine images on `ubuntu-24.04-arm` without restoring caches written by pull requests,
-   and pushes them to ECR with immutable tags equal to the SHA.
-5. It reads the digest ECR returns for each push and writes a manifest `{commit, CI run, service: repository@sha256}`.
-   Deployment uses only digests from such a manifest.
+1. Download the build archives of two releases (within 7 days; otherwise rebuild), check them against both manifests.
+2. Push them into a throwaway local registry, preserving digests, and deploy with the production overlay by digest.
+3. Run all nine services, checkout and recovery scenarios, upgrade from release 1 to 2, roll back, and recreate containers to check persistence.
+4. Record memory, CPU, start-up times and disk.
 
-Creating the environment, its reviewer and its tag rule are repository settings for the owner, to be done in Task 17 or 18.
-
-Images are built after the tests, from the same commit, not from the tested JARs: the Dockerfile rebuilds them.
-Task 18 should run `check_artifacts.py` against the JARs inside the images, or build the images from the verified JARs.
-
-Branch protection requiring **CI passed** is a repository setting for the owner; this task did not change it.
+Disk is the constraint (about 14 GB on the runner, **Published**; two releases need an estimated 9 GB): load one release's archives, delete the files, then the next.
+The existing E2E scripts need adapting to take images from a manifest.
 
 ## 11. Rollback
 
@@ -461,7 +453,7 @@ Branch protection requiring **CI passed** is a repository setting for the owner;
 
 **Later releases:**
 1. Each release is a manifest of nine image digests plus the Compose file and commit.
-2. Before a release with migrations, stop writers and take an EBS snapshot or logical dump.
+2. Before a release with migrations, stop writers and take a logical dump.
 3. Roll forward in dependency order, cart before or with order.
 4. On a failed health gate or smoke test, redeploy the previous manifest, order before cart.
 5. **Do not revert migrations.** Current ones add tables, indexes and one defaulted column, so older code can ignore them.
@@ -469,7 +461,7 @@ Branch protection requiring **CI passed** is a repository setting for the owner;
 6. Flyway's tolerance of a newer schema under older code, and old consumers reading newer events, must be rehearsed (class 2).
 7. Restoring a snapshot loses later writes and can leave MySQL and Kafka inconsistent. Restore both together and only as a last resort.
 
-Keep the last three releases in ECR.
+No lifecycle policy removes images; both demonstration releases stay until teardown.
 
 ## 12. Security considerations
 
@@ -486,24 +478,17 @@ at-least-once delivery; manual recovery for stuck orders and dead letters; not p
 
 ## 14. Teardown checklist
 
-- [ ] Save sanitized evidence and any data worth keeping.
-- [ ] Terminate the instance; confirm the volume is deleted.
-- [ ] Release Elastic IPs.
-- [ ] Delete snapshots and orphan volumes.
-- [ ] Delete the schedule, alarms and log groups.
-- [ ] Remove DNS records and, if unused, the hosted zone.
-- [ ] Empty and delete the bucket if not kept.
-- [ ] Delete parameters, or keep them deliberately.
-- [ ] Apply ECR lifecycle or delete repositories.
-- [ ] Disable the deploy workflow; keep or delete roles.
-- [ ] Check Cost Explorer after 24–72 hours and again at month end.
+- [ ] Save sanitized evidence **first**.
+- [ ] Terminate the instance; confirm the volume is deleted and no Elastic IP or snapshot exists.
+- [ ] Delete the schedule, security group and parameters.
+- [ ] Delete objects under `deployment/products/` only; keep the bucket and everything else in it.
+- [ ] Delete the images and the nine repositories.
+- [ ] Delete the project IAM roles, boundary, OIDC provider and permission set; remove the local CLI profile.
+- [ ] Remove the `AWS_ROLE_ARN` secret or disable the release workflow.
+- [ ] Keep the account budgets. Check billing after 24–72 hours and again at month end.
 
-## 15. Decisions for the owner
+## 15. Decisions
 
-1. Approve AWS spending, a budget limit and the length of each demo window.
-2. `t4g.xlarge` (recommended), or `t4g.large` to save about half with little margin.
-3. Private bucket with presigned URLs (proposed, needs the changes in section 2.4).
-4. Which domain to use, or an IP certificate.
-5. Temporary instance per window (recommended) or keep data between windows.
-6. Confirm region `us-east-1`; the code currently defaults to `us-east-2`.
-7. Public demo with open registration, or access limited by source IP.
+Settled: `us-east-2`; `t4g.xlarge` with Unlimited credits; 2-hour window; USD 5 target; existing bucket with the `deployment/products/` prefix;
+IP-address certificate; no new budget, domain or lifecycle policy. Open: whether the demo is open to registration or limited by source IP,
+and whether the existing Marketplace IAM user's permissions are reduced after the project.
