@@ -38,6 +38,7 @@ class Sampler(threading.Thread):
     def __init__(self, seconds=5):
         super().__init__(daemon=True)
         self.seconds, self.phase, self.peaks, self.stopped = seconds, "baseline", {}, threading.Event()
+        self.sums = {}  # phase -> [samples, MiB, CPU percent]
 
     def add(self, lines):
         rows = [l.split("|") for l in lines.splitlines() if l.startswith(stacks.PROJECT + "-")]
@@ -48,8 +49,16 @@ class Sampler(threading.Thread):
         peak["totalMiB"] = max(peak["totalMiB"], round(sum(memory.values())))
         peak["totalCpuPercent"] = max(peak["totalCpuPercent"],
                                       round(sum(float(cpu.rstrip("%") or 0) for _, cpu, _ in rows)))
+        total = self.sums.setdefault(self.phase, [0, 0, 0])
+        total[0] += 1
+        total[1] += sum(memory.values())
+        total[2] += sum(float(cpu.rstrip("%") or 0) for _, cpu, _ in rows)
         for name, value in memory.items():
             peak["containerMiB"][name] = max(peak["containerMiB"].get(name, 0), round(value))
+
+    def averages(self):
+        return {phase: {"samples": n, "totalMiB": round(mib / n), "totalCpuPercent": round(cpu / n)}
+                for phase, (n, mib, cpu) in self.sums.items()}
 
     def run(self):
         while not self.stopped.wait(self.seconds):
@@ -137,6 +146,7 @@ class Rehearsal:
         results, e2e.C.results = e2e.C.results, []
         counts = {s: sum(r[1] == s for r in results) for s in ("PASS", "FAIL", "SKIPPED")}
         self.report[what] = {"counts": counts, "steps": ["%s %s: %s" % (r[1], r[0], str(r[2])[:300]) for r in results]}
+        self.report[what]["seconds"], e2e.C.durations = e2e.C.durations, {}
         print("%s: %s" % (what, counts), flush=True)
         if not results or counts["PASS"] != len(results):
             raise DeployError("%s: %s" % (what, counts))
@@ -188,6 +198,8 @@ class Rehearsal:
             answer = connection.getresponse()
             if answer.status != 200:
                 raise DeployError("the simulated S3 answered %d" % answer.status)
+            if answer.headers.get("Content-Type") != "image/png":
+                raise DeployError("the simulated S3 returned another content type than the upload's")
             return answer.read()
         finally:
             connection.close()
@@ -196,6 +208,7 @@ class Rehearsal:
         """The same program the owner runs against the instance (deploy/demo.py)."""
         self.demo = demo.Demo(self.ask, fetch=self.image_url)
         self.state = self.demo.create()
+        self.report["image"] = dict(self.demo.timings, contentType="image/png", bytes=len(demo.PNG), s3="SIMULATED")
 
     def recover(self):
         e2e.C.rid = secrets.token_hex(3)  # its accounts are named after the run id, and the checkout's exist
@@ -267,6 +280,11 @@ class Rehearsal:
         self.stack.require_images(stacks.image_variables(baseline, self.a.registry))
         self.existing_data("after the automatic restore")
 
+    def observer_summary(self):
+        seen = e2e.C.observations
+        return {"observations": len(seen), "records": sum(o["records"] for o in seen),
+                "seconds": round(sum(o["offsetsSeconds"] + o["readSeconds"] for o in seen), 1), "detail": seen}
+
     def run(self):
         baseline, upgrade = host.validated(self.a.baseline), host.validated(self.a.upgrade)
         self.sampler.start()
@@ -296,7 +314,7 @@ def main():
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        rehearsal = None
+        rehearsal, began = None, time.monotonic()
         try:
             os.chmod(tmp, 0o755)
             rehearsal = Rehearsal(a, pathlib.Path(tmp))
@@ -312,6 +330,9 @@ def main():
             if rehearsal:
                 rehearsal.sampler.stopped.set()
                 rehearsal.report["peaks"] = rehearsal.sampler.peaks
+                rehearsal.report["averages"] = rehearsal.sampler.averages()
+                rehearsal.report["kafkaObserver"] = rehearsal.observer_summary()
+                rehearsal.report["totalSeconds"] = round(time.monotonic() - began)
                 (out / "rehearsal.json").write_text(json.dumps(rehearsal.report, indent=1) + "\n")
                 try:  # this project's containers, network and volumes; the runner is discarded anyway
                     rehearsal.stack.compose("down", "-v", "--remove-orphans", timeout=300)

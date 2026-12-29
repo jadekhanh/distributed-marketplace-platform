@@ -39,6 +39,7 @@ class Ctx:
 C = Ctx()
 C.results, C.evidence, C.mem, C.failed_mandatory = [], {}, [], False
 C.running = set()
+C.durations, C.observations = {}, []
 # set by scripts/rehearsal: use an already running stack, and reach the public APIs through its HTTPS proxy
 C.attached, C.proxy = False, None
 C.evidence_saved, C.started = False, time.time()
@@ -192,27 +193,51 @@ def sql(db, query):
     return [l.split("\t") for l in p.stdout.splitlines() if l.strip()]
 
 
-def observe(topic, wait_ms=7000):
-    """Read a topic from the beginning with an isolated, uniquely named observer group (never an app group)."""
-    group = "e2e-observer-%s-%s" % (C.rid, topic)
-    cmd = ["docker", "exec", "-e", "KAFKA_HEAP_OPTS=-Xmx64m -Xms16m", cname("kafka"),
-           "/opt/kafka/bin/kafka-console-consumer.sh", "--bootstrap-server", "kafka:9092", "--topic", topic,
-           "--from-beginning", "--group", group, "--timeout-ms", str(wait_ms),
-           "--property", "print.key=true", "--property", "print.partition=true", "--property", "print.offset=true",
-           "--property", "print.timestamp=true", "--property", "key.separator=|"]
-    p = sh(cmd, timeout=90, check=False)
+def kafka_cli(script, *args):
+    return sh(["docker", "exec", "-e", "KAFKA_HEAP_OPTS=-Xmx64m -Xms16m", cname("kafka"), "/opt/kafka/bin/" + script,
+               "--bootstrap-server", "kafka:9092", *args], timeout=90, check=False)
+
+
+def observe(topic, wait_ms=15000):
+    """Every record on the topic now, read partition by partition up to its end offset: no consumer group is joined,
+    no offset is committed and nothing waits out an idle period. Reading fewer records than the log holds is a
+    failure, so an empty answer means an empty topic. `wait_ms` only bounds a stalled read."""
+    started = time.time()
+    p = kafka_cli("kafka-get-offsets.sh", "--topic", topic, "--time", "latest")
+    ends = {int(m.group(1)): int(m.group(2))
+            for m in re.finditer(r"^%s:(\d+):(\d+)\s*$" % re.escape(topic), p.stdout, re.M)}
+    check(p.returncode == 0 and ends, "could not read the end offsets of " + topic)
+    listed = time.time()
     out = []
-    for line in p.stdout.splitlines():
-        m = re.search(r"(\{.*\})\s*$", line)
-        if not m:
+    for partition, end in sorted(ends.items()):
+        if not end:
             continue
-        try:
-            val = json.loads(m.group(1))
-        except ValueError:
-            continue
-        meta = line[:m.start()]
-        out.append((meta.strip(), val))
+        p = kafka_cli("kafka-console-consumer.sh", "--topic", topic, "--partition", str(partition), "--offset",
+                      "earliest", "--max-messages", str(end), "--timeout-ms", str(wait_ms),
+                      "--property", "print.key=true", "--property", "print.partition=true",
+                      "--property", "print.offset=true", "--property", "print.timestamp=true",
+                      "--property", "key.separator=|")
+        lines = [l for l in p.stdout.splitlines() if l.startswith("CreateTime:")]
+        check(len(lines) == end, "%s partition %d: read %d of %d records" % (topic, partition, len(lines), end))
+        for line in lines:
+            m = re.search(r"(\{.*\})\s*$", line)
+            try:
+                value = json.loads(m.group(1)) if m else {}  # an unreadable record still counts as one
+            except ValueError:
+                value = {}
+            out.append((line[:m.start()].strip() if m else line, value))
+    now = time.time()
+    C.observations.append({"topic": topic, "records": len(out), "offsetsSeconds": round(listed - started, 2),
+                           "readSeconds": round(now - listed, 2)})
+    say("      [observer %s] %s: %d records; end offsets %.1fs, read %.1fs"
+        % (time.strftime("%H:%M:%S", time.gmtime(now)), topic, len(out), listed - started, now - listed))
     return out
+
+
+def unpublished():
+    """Outbox rows the relay has not published yet, over the three services that have an outbox."""
+    return sum(int(sql(db, "SELECT COUNT(*) FROM outbox_events WHERE status<>'PUBLISHED'")[0][0])
+               for db in ("marketplace_order", "marketplace_inventory", "marketplace_payment"))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -225,6 +250,7 @@ def step(name, fn, mandatory=True, needs=()):
     t0 = time.time()
     try:
         detail = fn() or ""
+        C.durations[name] = round(time.time() - t0, 1)
         C.results.append((name, "PASS", detail, mandatory))
         say("  PASS     %-58s %s (%.1fs)" % (name, detail, time.time() - t0))
         if time.time() - t0 > 30:
@@ -629,12 +655,10 @@ def run(args, deadline):
     def s_kafka():
         want = {"order-placed": 1, "inventory-reserved": 1, "payment-processed": 1, "order-confirmed": 1}
         got, timeline = {}, []
+        # once every outbox row is published, everything the checkout produced is in the log
+        wait_until(lambda: unpublished() == 0, 45, 1, "the outboxes to be published")
         for t in want:
-            recs = []
-            for _ in range(3):  # a fresh consumer group needs time to join on a loaded host; retry within a bound
-                recs = [(m, v) for m, v in observe(t, 15000) if str(v.get("orderId")) == str(C.order)]
-                if recs:
-                    break
+            recs = [(m, v) for m, v in observe(t) if str(v.get("orderId")) == str(C.order)]
             got[t] = len(recs)
             for m, v in recs:
                 ts = re.search(r"CreateTime:(\d+)", m)
@@ -644,10 +668,10 @@ def run(args, deadline):
         timeline.sort()
         base = timeline[0][0]
         E["timeline"] = " -> ".join("%s(+%dms)" % (t, ts - base) for ts, t, _ in timeline)
-        dlq = [v for _, v in observe("marketplace-dlq", 15000)]
+        dlq = [v for _, v in observe("marketplace-dlq")]
         check(len(dlq) == 0, "%d records in marketplace-dlq during the happy path" % len(dlq))
         return "one record per topic for the order: " + E["timeline"] + "; DLQ empty"
-    step("E3 Kafka event timeline (isolated observer groups) and DLQ", s_kafka, needs=["12-14 reservation, simulated payment, order reaches CONFIRMED"])
+    step("E3 Kafka event timeline (read-only observer) and DLQ", s_kafka, needs=["12-14 reservation, simulated payment, order reaches CONFIRMED"])
 
     # ---------------------------------------------------------------- stage 3: notifications
     say("-- stage 3: notifications")
@@ -733,6 +757,11 @@ def run(args, deadline):
         check(n == "5", "review was modified")
         return "other buyer denied; rating unchanged"
     step("N3 negative: another buyer cannot edit the review", s_review_negative, mandatory=False, needs=["R1 review, review-added event and seller notification"])
+
+    def s_dlq():  # E3 looks early: consumers were still working then
+        check(not observe("marketplace-dlq"), "records in marketplace-dlq after every consumer had its turn")
+        return "DLQ still empty after notifications and review"
+    step("E4 DLQ at the end of the checkout", s_dlq, needs=["E3 Kafka event timeline (read-only observer) and DLQ"])
 
 
 if __name__ == "__main__":

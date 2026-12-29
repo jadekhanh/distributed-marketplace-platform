@@ -9,14 +9,23 @@ The demonstration's synthetic business data, through the public HTTPS routes onl
 The certificate is always verified. The state file (mode 600, keep it outside the repository) holds the synthetic
 accounts' passwords. No token, password or presigned URL is printed.
 """
-import argparse, json, os, pathlib, re, secrets, sys, time, urllib.error, urllib.request, uuid
+import argparse, datetime, http.client, json, os, pathlib, re, secrets, sys, time, urllib.error, urllib.request, uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stack as stacks
 from common import DeployError, write_private
 
+# One white, opaque pixel (8-bit RGBA), no metadata chunks. The catalog service decodes the whole file, so every
+# chunk CRC and the zlib checksum have to be right (test_stack.DemoImage).
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
-                    "1f15c4890000000d4944415478da63fcffff3f030005fe02fea7359c1e0000000049454e44ae426082")
+                    "1f15c4890000000b4944415478da63f80f040009fb03fd68fa1ccc0000000049454e44ae426082")
+# The only server texts a failure repeats. Anything else is counted, not shown: it could echo a request.
+KNOWN_ERRORS = frozenset((
+    "Image file is required", "Image file is too large", "Image file is damaged or unreadable",
+    "Image dimensions are too large", "Declared content type does not match the file",
+    "Only JPEG and PNG images are accepted", "Product not found",
+    "You do not have permission to modify this product", "Image storage is temporarily unavailable",
+    "Access Denied") + tuple(http.client.responses.values()))
 ADDRESS = {"recipientName": "Demo Buyer", "street": "1 Synthetic Way", "city": "Testville", "state": "TS",
            "postalCode": "00000", "country": "Testland", "phone": "000-000-0000", "saveAddress": False}
 PLACE = ("mutation($r:PlaceOrderRequest!,$k:String!){placeOrder(request:$r,idempotencyKey:$k){id status}}")
@@ -27,29 +36,70 @@ def require(condition, what):
         raise DeployError(what)
 
 
+def server_errors(data):
+    """What an error response says, limited to known texts and classification codes."""
+    try:
+        document = json.loads(data)
+        errors = document.get("errors") or [document.get("error")]
+        said = []
+        for error in errors[:3]:
+            error = error if isinstance(error, dict) else {"message": error}
+            kind = (error.get("extensions") or {}).get("classification")
+            if isinstance(kind, str) and re.fullmatch(r"[A-Za-z_]{1,40}", kind):
+                said.append(kind)
+            if error.get("message") in KNOWN_ERRORS:
+                said.append(error["message"])
+        if said:
+            return "; ".join(said)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return "no recognised error text (%d bytes withheld)" % len(data)
+
+
+def failure(service, operation, status, data, seconds):
+    return "%s %s: HTTP %s after %.1fs at %s: %s" % (
+        service, operation, int(status), seconds,
+        datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), server_errors(data))
+
+
 def fetch_url(url):
     try:
         with urllib.request.urlopen(url, timeout=20) as answer:
             return answer.read()
-    except (urllib.error.URLError, OSError) as e:  # the URL carries a signature: never print it
+    except urllib.error.HTTPError as e:  # the URL carries a signature: never print it, nor the answer
+        raise DeployError("the presigned image URL answered HTTP %d" % e.code) from None
+    except (urllib.error.URLError, OSError) as e:
         raise DeployError("the presigned image URL could not be read (%s)" % type(e).__name__) from None
 
 
 class Demo:
     def __init__(self, ask, fetch=fetch_url, say=print, sleep=time.sleep):
         self.ask, self.fetch, self.say, self.sleep = ask, fetch, say, sleep
+        self.timings = {"imageUploadSeconds": None, "imageRetrievalSeconds": []}
+
+    def request(self, service, operation, path, body, headers):
+        """(status, body, seconds); a transport failure names what was being done."""
+        began = time.monotonic()
+        try:
+            status, data = self.ask(path, body, headers)
+        except (OSError, http.client.HTTPException) as e:
+            raise DeployError("%s %s: %s after %.1fs" % (service, operation, type(e).__name__,
+                                                        time.monotonic() - began)) from None
+        return status, data, time.monotonic() - began
 
     def gql(self, service, query, variables=None, token=None):
         headers = {"Authorization": "Bearer " + token} if token else {}
-        status, data = self.ask("/%s/graphql" % service, json.dumps({"query": query, "variables": variables or {}}),
-                                headers)
+        operation = re.search(r"\{\s*(\w+)", query)
+        operation = operation.group(1) if operation else "request"
+        status, data, seconds = self.request(service, operation, "/%s/graphql" % service,
+                                             json.dumps({"query": query, "variables": variables or {}}), headers)
         try:
             document = json.loads(data)
-        except ValueError:
-            document = {}
-        errors = document.get("errors")
-        require(status == 200 and not errors and document.get("data") is not None, "%s: HTTP %s %s" % (
-            service, status, "; ".join(str(e.get("message", "?"))[:80] for e in errors or [])))
+            errors = document.get("errors")
+            usable = status == 200 and not errors and document.get("data") is not None
+        except (ValueError, AttributeError):
+            usable = False
+        require(usable, "" if usable else failure(service, operation, status, data, seconds))
         return document["data"]
 
     def wait(self, what, probe, seconds=90):
@@ -91,7 +141,11 @@ class Demo:
     def image(self, state):
         product = self.gql("catalog", "query($id:ID!){product(id:$id){images{url}}}", {"id": state["product"]})
         signed = [i["url"] for i in product["product"]["images"] if "X-Amz-Signature" in i["url"]]
-        require(len(signed) == 1 and self.fetch(signed[0]) == PNG, "the uploaded image cannot be read back")
+        require(len(signed) == 1, "the product has %d presigned image URLs, not one" % len(signed))
+        began = time.monotonic()
+        found = self.fetch(signed[0])
+        self.timings["imageRetrievalSeconds"].append(round(time.monotonic() - began, 3))
+        require(found == PNG, "the uploaded image cannot be read back: %d bytes, %d uploaded" % (len(found), len(PNG)))
 
     def create(self):
         run = secrets.token_hex(4)
@@ -110,9 +164,11 @@ class Demo:
             "createProduct"]["id"]
         body = (b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n"
                 b"Content-Type: image/png\r\n\r\n" + PNG + b"\r\n--B--\r\n")
-        status = self.ask("/catalog/products/%s/images" % state["product"], body, {
-            "Content-Type": "multipart/form-data; boundary=B", "Authorization": "Bearer " + seller})[0]
-        require(status == 200, "image upload: HTTP %s" % status)
+        status, data, seconds = self.request("catalog", "image upload", "/catalog/products/%s/images" % state["product"],
+                                             body, {"Content-Type": "multipart/form-data; boundary=B",
+                                                    "Authorization": "Bearer " + seller})
+        require(status == 200, failure("catalog", "image upload", status, data, seconds))
+        self.timings["imageUploadSeconds"] = round(seconds, 3)
         self.image(state)
         buyer = self.register(state["buyer"], state["password"])
         state["orders"] = [self.confirmed_order(state, buyer)]

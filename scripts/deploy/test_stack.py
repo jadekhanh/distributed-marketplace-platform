@@ -1,5 +1,6 @@
 """Deployment, rollback, health marker and rehearsal helpers. Docker, AWS and the proxy are stand-ins; no network."""
-import argparse, base64, contextlib, copy, datetime, io, json, pathlib, subprocess, sys, tempfile, threading, unittest
+import argparse, base64, contextlib, copy, datetime, io, json, pathlib, struct, subprocess, sys, tempfile, threading
+import unittest, zlib
 import urllib.request
 from unittest import mock
 
@@ -11,6 +12,7 @@ from test_infra import LAUNCH, RUN, minutes, quiet
 ROOT = stacks.pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "rehearsal"))
 import image_scan, rehearse, s3_double  # noqa: E402
+import e2e_checkout as e2e  # noqa: E402  (rehearse puts scripts/validation on the path)
 
 R2 = json.loads((ROOT / "deploy/aws/releases/aws-release-2.json").read_text())
 R3 = copy.deepcopy(R2)
@@ -682,6 +684,95 @@ class DemoData(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             demo.main(["create", "--ip", "127.0.0.1", "--state", str(ROOT / "state.json")])
         self.assertIn("outside the repository", str(raised.exception))
+
+
+class DemoImage(unittest.TestCase):
+    def test_the_png_is_complete_and_every_checksum_is_right(self):
+        """The catalog service decodes the whole file: a wrong CRC or zlib checksum is a 400."""
+        self.assertEqual(b"\x89PNG\r\n\x1a\n", demo.PNG[:8])
+        at, chunks = 8, []
+        while at < len(demo.PNG):
+            length, = struct.unpack(">I", demo.PNG[at:at + 4])
+            kind, data = demo.PNG[at + 4:at + 8], demo.PNG[at + 8:at + 8 + length]
+            crc, = struct.unpack(">I", demo.PNG[at + 8 + length:at + 12 + length])
+            self.assertEqual(zlib.crc32(kind + data), crc, kind)
+            chunks.append((kind, data))
+            at += 12 + length
+        self.assertEqual([b"IHDR", b"IDAT", b"IEND"], [kind for kind, _ in chunks])  # no metadata chunks
+        self.assertEqual((1, 1, 8, 6, 0, 0, 0), struct.unpack(">IIBBBBB", chunks[0][1]))
+        self.assertEqual(bytes((0, 255, 255, 255, 255)), zlib.decompress(chunks[1][1]))  # one filter byte, one pixel
+
+
+class Diagnostics(unittest.TestCase):
+    SECRETS = ("synthetic.jwt.value", "X-Amz-Signature=synthetic", "synthetic-access-key-id",
+               "made-up-passphrase")
+
+    def test_an_upload_failure_names_the_status_operation_and_known_reason_only(self):
+        for body, expected in (
+                (b'{"error":"Image file is damaged or unreadable"}', "Image file is damaged or unreadable"),
+                (json.dumps({"error": " ".join(self.SECRETS)}).encode(), "no recognised error text"),
+                (("<html>%s</html>" % " ".join(self.SECRETS) * 200).encode(), "no recognised error text"),
+                (json.dumps({"errors": [{"message": self.SECRETS[1],
+                                         "extensions": {"classification": self.SECRETS[0]}}]}).encode(),
+                 "no recognised error text"),
+                (b'{"errors":[{"message":"secret","extensions":{"classification":"BAD_REQUEST"}}]}', "BAD_REQUEST"),
+                (b"[1]", "no recognised error text"), (b"\xff\xfe", "no recognised error text")):
+            with self.subTest(expected=expected, body=body[:40]):
+                said = demo.failure("catalog", "image upload", 400, body, 1.25)
+                self.assertRegex(said, r"^catalog image upload: HTTP 400 after 1\.2s at \d{4}-\d\d-\d\dT[\d:]{8}Z: ")
+                self.assertIn(expected, said)
+                self.assertLess(len(said), 250)
+                for secret in self.SECRETS:
+                    self.assertNotIn(secret, said)
+
+    def test_the_demonstration_reports_a_refused_upload_and_a_broken_connection_without_secrets(self):
+        class Refusing(FakeMarketplace):
+            def ask(self, path, body, headers):
+                if path.endswith("/images"):
+                    return 400, b'{"error":"Image file is damaged or unreadable"}'
+                return super().ask(path, body, headers)
+
+        market = Refusing()
+        with self.assertRaises(DeployError) as raised:
+            demo.Demo(market.ask, market.fetch, quiet, quiet).create()
+        self.assertIn("catalog image upload: HTTP 400", str(raised.exception))
+        self.assertIn("damaged or unreadable", str(raised.exception))
+        self.assertNotIn("synthetic-token", str(raised.exception))
+
+        def broken(path, body, headers):
+            raise ConnectionResetError("Bearer synthetic-token")
+
+        with self.assertRaises(DeployError) as raised:
+            demo.Demo(broken, market.fetch, quiet, quiet).register("a@demo.example.test", self.SECRETS[1])
+        self.assertRegex(str(raised.exception), r"^auth register: ConnectionResetError after ")
+        self.assertNotIn("synthetic-token", str(raised.exception))
+
+
+class Observer(unittest.TestCase):
+    """e2e_checkout.observe against a stand-in for the two Kafka commands."""
+    def observe(self, ends, records):
+        def cli(script, *args):
+            if script == "kafka-get-offsets.sh":
+                out = "".join("t:%d:%d\n" % item for item in ends.items())
+            else:
+                self.assertNotIn("--group", args)
+                partition = int(args[args.index("--partition") + 1])
+                out = "".join("CreateTime:1|Partition:%d|Offset:%d|k|%s\n" % (partition, i, value)
+                              for i, value in enumerate(records.get(partition, [])))
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+        with mock.patch.object(e2e, "kafka_cli", cli), mock.patch.object(e2e, "say", quiet):
+            return e2e.observe("t")
+
+    def test_every_record_up_to_the_end_offsets_is_returned(self):
+        found = self.observe({0: 0, 1: 2, 2: 1}, {1: ['{"orderId":1}', "not json"], 2: ['{"orderId":2}']})
+        self.assertEqual([{"orderId": 1}, {}, {"orderId": 2}], [value for _, value in found])
+        self.assertEqual([], self.observe({0: 0, 1: 0, 2: 0}, {}))
+
+    def test_a_short_read_is_a_failure_not_an_empty_topic(self):
+        for ends in ({0: 1}, {}):
+            with self.assertRaises(e2e.StepFail):
+                self.observe(ends, {})
 
 
 class Rehearsing(unittest.TestCase):
