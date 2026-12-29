@@ -69,6 +69,10 @@ aws:
   region: ${AWS_REGION:us-east-2}
   s3:
     bucket: ${AWS_S3_BUCKET:jade-and-plushies-gang-marketplace}
+    # uploaded objects are written and read only under this prefix
+    key-prefix: ${AWS_S3_PREFIX:deployment/products/}
+    # lifetime of a presigned image URL, 1 minute to 1 hour; it never outlives the signing credentials
+    presigned-url-ttl: ${AWS_S3_PRESIGNED_URL_TTL:PT10M}
 
 # Service-to-service authentication for /internal/** (see README "Internal service authentication")
 internal-auth:

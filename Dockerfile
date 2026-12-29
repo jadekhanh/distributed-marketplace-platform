@@ -12,8 +12,10 @@
 # Contains no secrets and no environment-specific configuration: everything
 # (database, JWT, service keys, URLs) is supplied at run time.
 
-ARG MAVEN_IMAGE=maven:3.9-eclipse-temurin-21
-ARG JRE_IMAGE=eclipse-temurin:21-jre
+# Base images are pinned by digest, and the same two values are pinned in .github/workflows/release.yml
+# (scripts/release/test_release.py fails if they differ).
+ARG MAVEN_IMAGE=maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+ARG JRE_IMAGE=eclipse-temurin:21-jre@sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b
 
 # ---------------------------------------------------------------- build stage
 FROM ${MAVEN_IMAGE} AS build
@@ -44,6 +46,20 @@ FROM ${JRE_IMAGE} AS runtime
 ARG SERVICE_MODULE=order-service
 LABEL org.opencontainers.image.title="${SERVICE_MODULE}" \
       org.opencontainers.image.description="Distributed marketplace platform service"
+
+# Ubuntu security updates that the pinned base image does not have yet. The packages come from the Ubuntu
+# snapshot service as of one moment, so a rebuild of a commit installs the same versions.
+# To take newer fixes, move UBUNTU_SNAPSHOT forward (and the JRE_IMAGE digest when a newer base is published),
+# rebuild, and check a new image scan. The versions checked at the end are minimums.
+ARG UBUNTU_SNAPSHOT=20261229T000000Z
+RUN export DEBIAN_FRONTEND=noninteractive \
+ && apt-get update --snapshot "${UBUNTU_SNAPSHOT}" -o APT::Update::Error-Mode=any \
+ && apt-get upgrade --snapshot "${UBUNTU_SNAPSHOT}" -y --no-install-recommends \
+        -o APT::Get::Always-Include-Phased-Updates=true \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/apt /var/log/dpkg.log \
+ # fail the build rather than ship without the fixes (USN-9884-1 perl; OpenSSL)
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' perl-base)" ge 5.40.1-7ubuntu0.7 \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge 3.5.5-1ubuntu3.8
 
 # Non-root user with an explicit numeric UID/GID. No login shell, no home directory.
 RUN groupadd --system --gid 10001 app \

@@ -46,6 +46,7 @@ jobs:
           python3 scripts/ci/test_ci_checks.py
           python3 scripts/validation/test_diagnostics.py
           python3 scripts/release/test_release.py
+          python3 scripts/deploy/test_deploy.py
       - name: Migration versions and Kafka version
         run: python3 scripts/ci/check_repo.py
       - name: Compose, local and validation models
@@ -54,6 +55,7 @@ jobs:
         id: production-model
         run: |
           python3 scripts/validation/check_prod_compose.py
+          python3 scripts/deploy/check_aws_compose.py
           echo "passed=true" >>"$GITHUB_OUTPUT"
 
   secrets:

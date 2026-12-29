@@ -98,6 +98,13 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- Test-only: V3 is checked on a real MySQL 8.4 (see src/test/java/.../migration) -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-redis</artifactId></dependency>
         <dependency><groupId>software.amazon.awssdk</groupId><artifactId>s3</artifactId><version>2.31.70</version></dependency>
         <dependency>
@@ -113,6 +120,30 @@
                 <configuration>
                     <classifier>exec</classifier>
                 </configuration>
+            </plugin>
+            <!--
+                Integration tests: *IT classes (real MySQL via Testcontainers; Docker required).
+                Run by `mvn verify`, never by `mvn test`. Version is managed by Spring Boot.
+                Surefire keeps running *Test classes only, so no class executes twice.
+                failIfNoTests makes verify fail if no *IT class is discovered in this module.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <includes>
+                        <include>**/*IT.java</include>
+                    </includes>
+                    <failIfNoTests>true</failIfNoTests>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

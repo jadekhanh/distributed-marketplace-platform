@@ -57,7 +57,7 @@ class ProductOwnershipAndCategoryTest {
     @BeforeEach
     void setUp() {
         service = new ProductService(productRepository, sellerClient, cache, serializer, categoryRepository,
-                inventoryClient, events);
+                inventoryClient, events, com.jade.catalogservice.s3.TestStorage.service());
         product = new Product(5L, "Synthetic Plush", "synthetic", plushies, new BigDecimal("9.99"), 3);
         product.setId(10L);
         when(cache.getCachedProduct(10L)).thenReturn(null);

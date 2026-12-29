@@ -1,5 +1,10 @@
 package com.jade.catalogservice.product;
 
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Optional;
+import java.util.Set;
+import com.jade.catalogservice.s3.S3Service;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,11 +40,12 @@ public class ProductService {
     private final CategoryRepository categoryRepository;
     private final InventoryServiceClient inventoryServiceClient;
     private final ProductEventProducer productEventProducer;
+    private final S3Service s3Service;
 
     public ProductService(ProductRepository productRepository, SellerServiceClient sellerServiceClient,
             ProductCacheService productCacheService, ProductCacheSerializer productCacheSerializer,
             CategoryRepository categoryRepository, InventoryServiceClient inventoryServiceClient,
-            ProductEventProducer productEventProducer) {
+            ProductEventProducer productEventProducer, S3Service s3Service) {
         this.productRepository = productRepository;
         this.sellerServiceClient = sellerServiceClient;
         this.productCacheService = productCacheService;
@@ -47,6 +53,7 @@ public class ProductService {
         this.categoryRepository = categoryRepository;
         this.inventoryServiceClient = inventoryServiceClient;
         this.productEventProducer = productEventProducer;
+        this.s3Service = s3Service;
     }
 
     /**
@@ -69,6 +76,17 @@ public class ProductService {
         String productJson = Objects.requireNonNull(productCacheSerializer.serialize(product));
         productCacheService.cacheProductIfCurrent(id, productJson, generation);
         return Objects.requireNonNull(product);
+    }
+
+    /**
+     * The product as stored, for mutations. A cached copy is only fit for reading: saving one would rewrite
+     * rows from a snapshot.
+     */
+    public @NonNull Product findForUpdate(@NonNull Long id) {
+        Product product = productRepository.findByIdWithDetails(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Product not found with id: " + id));
+        ensureProductSellerIsActive(product);
+        return product;
     }
 
     /**
@@ -154,8 +172,39 @@ public class ProductService {
      */
     private void addImages(Product product, List<String> urls) {
         for (String url : urls) {
-            product.addImage(new ProductImage(product, url));
+            product.addImage(externalImage(product, url));
         }
+    }
+
+    /** A seller-supplied URL is stored as text only: never signed, never fetched. */
+    private ProductImage externalImage(Product product, String url) {
+        if (url == null || url.isBlank() || s3Service.isRefusedExternalUrl(url)) {
+            throw new ValidationException("Image URL is not allowed");
+        }
+        return new ProductImage(product, url);
+    }
+
+    /**
+     * The images a product would have after an update. An entry naming one of this product's current images
+     * keeps that row (a client may send back the signed URL it was given); any other entry is a new external URL.
+     * Other products' images cannot be named: only this product's rows are looked at.
+     */
+    private Set<ProductImage> plannedImages(Product product, List<String> urls) {
+        Set<ProductImage> planned = new LinkedHashSet<>();
+        Set<String> added = new HashSet<>();
+        for (String url : urls) {
+            Optional<ProductImage> current = product.getImages().stream()
+                    .filter(image -> image.getUrl().equals(url)
+                            || (image.getObjectKey() != null && url != null
+                                    && url.startsWith(image.getUrl() + "?")))
+                    .findFirst();
+            if (current.isPresent()) {
+                planned.add(current.get());
+            } else if (added.add(url)) {
+                planned.add(externalImage(product, url));
+            }
+        }
+        return planned;
     }
 
     /**
@@ -184,8 +233,11 @@ public class ProductService {
      */
     @Transactional
     public Product updateProduct(@NonNull Long productId, UpdateProductRequest request) {
-        Product product = findById(productId);
+        Product product = findForUpdate(productId);
         validateCurrentUserIsProductOwner(product);
+
+        // refuse a bad image list before changing anything or calling inventory-service
+        Set<ProductImage> images = request.urls() == null ? null : plannedImages(product, request.urls());
 
         // resolve the new category before changing anything or calling inventory-service
         Category newCategory = null;
@@ -216,9 +268,9 @@ public class ProductService {
             product.setCategory(newCategory);
         }
 
-        if (request.urls() != null) {
-            product.removeImages();
-            addImages(product, request.urls());
+        if (images != null) {
+            product.getImages().removeIf(image -> !images.contains(image));
+            images.stream().filter(image -> !product.getImages().contains(image)).forEach(product::addImage);
         }
 
         Product savedProduct = productRepository.save(product);
@@ -246,7 +298,7 @@ public class ProductService {
      */
     @Transactional
     public boolean deleteProduct(@NonNull Long productId) {
-        Product product = findById(productId);
+        Product product = findForUpdate(productId);
         validateCurrentUserIsProductOwner(product);
         productRepository.delete(product);
         evictAfterCommit(productId);

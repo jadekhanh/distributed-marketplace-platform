@@ -200,6 +200,14 @@ class Images(unittest.TestCase):
         self.assertIn("migrations", self.problems(jar=jar_bytes({"BOOT-INF/classes/db/migration/V2__b.sql": b""})))
         self.assertIn("exactly app.jar", self.problems(extra={"app/other.jar": b""}))
 
+    def test_packaged_configuration_passes_the_credential_rule(self):
+        # the image check runs only in the release build; this finds a refused line in CI, before a tag exists
+        for service in SERVICES:
+            for path in (common.ROOT / service / "src/main/resources").glob("application*.yml"):
+                text = path.read_text()
+                self.assertIsNone(images.LITERAL_DEFAULT.search(text), path)
+                self.assertIsNone(images.LITERAL_VALUE.search(text), path)
+
     def test_missing_and_duplicate_service_images(self):
         self.assertEqual([], images.check_set(list(SERVICES)))
         self.assertIn("missing image: seller-service", images.check_set(list(SERVICES[:-1])))
@@ -375,6 +383,15 @@ class Workflow(unittest.TestCase):
             self.assertEqual(["publish"], [n for n, body in jobs.items() if marker in body], marker)
         self.assertNotIn("buildx", jobs["publish"])
         self.assertEqual(["record"], [n for n, body in jobs.items() if "contents: write" in body])
+
+    def test_dockerfile_defaults_are_the_release_pins(self):
+        dockerfile = (common.ROOT / "Dockerfile").read_text()
+        workflow = (common.ROOT / ".github/workflows/release.yml").read_text()
+        for name in ("MAVEN_IMAGE", "JRE_IMAGE"):
+            default = re.search(rf"^ARG {name}=(\S+)$", dockerfile, re.M).group(1)
+            self.assertIn("@sha256:", default)
+            self.assertEqual(default, re.search(rf"^\s+{name}: (\S+)$", workflow, re.M).group(1))
+        self.assertRegex(dockerfile, r"(?m)^ARG UBUNTU_SNAPSHOT=\d{8}T\d{6}Z$")
 
     def test_actions_are_pinned_and_infrastructure_tags_match_compose(self):
         for used in re.findall(r"uses: (\S+)", self.text):

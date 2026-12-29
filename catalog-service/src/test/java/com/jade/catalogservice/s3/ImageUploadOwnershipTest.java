@@ -32,7 +32,7 @@ class ImageUploadOwnershipTest {
     @Test
     void nonOwnerIsRejectedBeforeAnythingIsUploadedOrSaved() {
         Product product = new Product(5L, "Synthetic", "synthetic", new Category("c", "d"), BigDecimal.ONE, 1);
-        when(productService.findById(10L)).thenReturn(product);
+        when(productService.findForUpdate(10L)).thenReturn(product);
         doThrow(new ForbiddenException("You do not have permission to modify this product"))
                 .when(productService).validateCurrentUserIsProductOwner(product);
 

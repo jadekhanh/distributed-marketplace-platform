@@ -8,7 +8,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.0</version>
+        <version>3.5.16</version>
         <relativePath/>
     </parent>
 
@@ -34,6 +34,30 @@
 
     <properties>
         <java.version>21</java.version>
+        <!-- Security patch releases newer than what Spring Boot 3.5.16 (the last 3.5 release) manages. Each stays in
+             the line Boot chose. Remove one when a managed version catches up (README "Dependency versions"). -->
+        <tomcat.version>10.1.63</tomcat.version>
+        <netty.version>4.1.142.Final</netty.version>
+        <jackson-bom.version>2.21.10</jackson-bom.version>
+        <!-- not managed by Boot; comes with kafka-clients -->
+        <snappy-java.version>1.1.10.13</snappy-java.version>
+        <!-- kafka-clients 3.9.2 declares 1.10.1; 1.11.4 is the first release with all known lz4 fixes -->
+        <lz4-java.version>1.11.4</lz4-java.version>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>at.yawk.lz4</groupId>
+                <artifactId>lz4-java</artifactId>
+                <version>${lz4-java.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.xerial.snappy</groupId>
+                <artifactId>snappy-java</artifactId>
+                <version>${snappy-java.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
 </project>

@@ -39,7 +39,7 @@ class ProductImageUploadValidationTest {
     private final S3Client client = mock(S3Client.class);
     private final ProductService productService = mock(ProductService.class);
     private final ProductRepository repository = mock(ProductRepository.class);
-    private final ImageUploadService service = new ImageUploadService(new S3Service(client), productService,
+    private final ImageUploadService service = new ImageUploadService(TestStorage.service(client), productService,
             repository, new ProductImageValidator(200_000, 10_000, 500));
 
     private static byte[] image(String format, int width, int height) throws IOException {
@@ -50,7 +50,7 @@ class ProductImageUploadValidationTest {
 
     private void upload(String name, String contentType, byte[] bytes) {
         Product product = new Product(5L, "Synthetic", "synthetic", new Category("c", "d"), BigDecimal.ONE, 1);
-        when(productService.findById(10L)).thenReturn(product);
+        when(productService.findForUpdate(10L)).thenReturn(product);
         when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
         service.uploadProductImage(10L, new MockMultipartFile("file", name, contentType, bytes));
     }
@@ -69,9 +69,9 @@ class ProductImageUploadValidationTest {
 
         var requests = ArgumentCaptor.forClass(PutObjectRequest.class);
         verify(client, org.mockito.Mockito.times(2)).putObject(requests.capture(), any(RequestBody.class));
-        assertThat(requests.getAllValues().get(0).key()).matches("products/10/[0-9a-f-]{36}\\.png");
+        assertThat(requests.getAllValues().get(0).key()).matches("deployment/products/10/[0-9a-f-]{36}\\.png");
         assertThat(requests.getAllValues().get(0).contentType()).isEqualTo("image/png");
-        assertThat(requests.getAllValues().get(1).key()).matches("products/10/[0-9a-f-]{36}\\.jpg");
+        assertThat(requests.getAllValues().get(1).key()).matches("deployment/products/10/[0-9a-f-]{36}\\.jpg");
         assertThat(requests.getAllValues().get(1).contentType()).isEqualTo("image/jpeg");
     }
 

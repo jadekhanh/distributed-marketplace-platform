@@ -1,15 +1,17 @@
 # AWS deployment plan
 
-> **Status (2026-12-28): partly provisioned, nothing deployed.** See the table below for what is real.
+> **Status (2026-12-29): Release 1 published, nothing deployed.** See the table below for what is real.
 > This is a temporary educational portfolio deployment, not a continuously hosted production application.
 
 | Item | State |
 |---|---|
-| Application, production Compose overlay, CI | implemented; CI **GitHub-verified** (484 tests on `8ddfa89`) |
-| GitHub OIDC provider, publishing role and boundary, nine ECR repositories | **provisioned and verified in AWS**; the repositories are empty |
-| GitHub environment `aws-publish`, tag ruleset `aws-release/*` | configured |
-| Release workflow and its checks (section 10.1) | implemented, **locally verified only**; never run |
-| Full-stack rehearsal, EC2, S3 changes, HTTPS, deployment, teardown | **proposed**; nothing exists |
+| Application, production Compose overlay, CI | implemented; CI **GitHub-verified** (484 tests on `8f4ea69`) |
+| GitHub OIDC provider, publishing role and boundary, nine ECR repositories | **provisioned and verified in AWS** |
+| Release 1: `aws-release/1`, commit `8f4ea69` | **published and verified** (section 10.1); has known OS vulnerabilities (section 12.1) |
+| Release 2 changes: OS and Java dependency updates, private S3 images | **implemented and verified locally; Release 2 pending**: no tag, not built by the release workflow or scanned in ECR |
+| Runtime infrastructure: IAM policy files, credential renewal, Parameter Store scripts, AWS Compose overlay | **prepared locally** ([runtime access](aws-runtime-access.md)); nothing created in AWS |
+| Outstanding security findings | 19 Java library matches (9 critical), **not accepted** by the owner (section 12.1) |
+| Full-stack rehearsal, EC2, S3 access from AWS, HTTPS, deployment, teardown | **proposed**; nothing exists |
 
 Labels used below: **Measured** (observed on the development machine), **Estimate** (calculated or judged),
 **Published** (from vendor price lists or documentation), **Unverified** (general knowledge not confirmed for this plan).
@@ -71,22 +73,18 @@ Health endpoints: `/actuator/health/liveness` and `/actuator/health/readiness` (
 
 ### 2.4 S3
 
-Catalog uses `PutObject` only, under `products/{id}/{uuid}.{jpg|png}`, through the AWS SDK default credential chain.
-Only verified JPEG and PNG up to 5 MB are accepted. The default region is `us-east-2`.
-
 **Decided:** reuse the existing bucket in `us-east-2`, writing only under `deployment/products/`. The bucket and its existing objects are preserved.
-The code still writes `products/...`, so Task 19 must make the prefix configurable.
 
-**Proposed: private uploads with short-lived presigned GET URLs.** Today the database stores full public-style URLs
-(`product_images.url`), which would return 403 from a private bucket. Task 19 needs to:
+**Implemented (not yet run against AWS).** Release 1 writes `products/...` and returns unsigned URLs, so its images are unreadable from a private bucket. The current code:
 
-1. Add a new migration with a nullable `object_key`; store the key for uploads. Keep `url` for external links.
-2. Sign at read time (`S3Presigner`, about 10 minutes), only keys under `deployment/products/<that product id>/` and never a seller-supplied URL, wherever images are returned: GraphQL and the upload response.
-3. Keep signed URLs out of the Redis product cache: cache the key and sign after reading.
-4. Remember that a URL signed with role-session credentials expires no later than that session.
-5. Grant the catalog credential `s3:GetObject` as well as `s3:PutObject` on `deployment/products/*` (signing uses the signer's rights).
-6. Decide whether sellers may still set arbitrary external URLs in `createProduct` and `updateProduct`.
-7. Convert any existing rows that hold bucket URLs, and evict cached products.
+- uploads under `deployment/products/<product id>/<uuid>.{jpg|png}` and records the key in `product_images.object_key` (migration V3);
+- signs a `GET` URL (10 minutes, 1 to 60 configurable) on every read, only for a key of that product, after the Redis cache;
+- needs `s3:PutObject` and `s3:GetObject` on `deployment/products/*`, and no delete or list right.
+
+Upload rules, external URLs, expiry and orphaned objects are described in the README under "Product image upload rules".
+
+**Prepared (Task 19B):** IAM policies, credential delivery, secrets and the validation plan are in
+[aws-runtime-access.md](aws-runtime-access.md). Nothing has been created in AWS, and no upload or read has run against S3.
 
 ### 2.5 Configuration and secrets per service
 
@@ -178,21 +176,10 @@ Client tooling support is **unverified**: rehearse against the staging service f
 
 ### 4.2 Credential isolation on a shared host
 
-Containers on one host can otherwise read the instance role from the metadata service.
-
-1. Require IMDSv2 with **hop limit 1**, which [blocks containers on a bridge network](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-new-instances.html).
-   Add a `DOCKER-USER` firewall rule for `169.254.169.254` as a second layer.
-2. The instance role may pull from the project ECR repositories, use SSM, read `/marketplace/*` parameters,
-   and assume one **image role** limited to `s3:PutObject` and `s3:GetObject` on `arn:aws:s3:::<bucket>/deployment/products/*`.
-3. A host systemd timer assumes the image role every 30–45 minutes and atomically writes a credentials file into a `tmpfs` directory,
-   readable by UID 10001.
-4. Only catalog-service mounts that directory (read-only) and sets `AWS_SHARED_CREDENTIALS_FILE`.
-
-[AWS documents that the Java SDK reloads a modified profile file](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/credentials-profiles.html);
-that the default chain in SDK 2.31.70 does so must be verified. Plan for one-hour sessions
-([role chaining limit](https://repost.aws/knowledge-center/iam-role-chaining-limit)). No static access keys are used anywhere.
-
-Limit: this isolates AWS credentials only. A container escape or host compromise exposes everything on the instance.
+Containers on one host could otherwise read the instance role from the metadata service. The decided design is in
+[aws-runtime-access.md](aws-runtime-access.md): IMDSv2 with [hop limit 1](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-new-instances.html)
+and a `DOCKER-USER` rule block containers; the host assumes a separate image role and renews a credentials file that only
+catalog-service mounts. It isolates containers, not a compromised host.
 
 ### 4.3 Secrets
 
@@ -258,7 +245,7 @@ One public subnet with one public IPv4 address. No NAT gateway and no load balan
 | **Total** | **~4.7–4.9 GiB** | **~5.7 GiB** | **~7.5 GiB** | |
 
 Staged local runs with seven JVMs and the infrastructure peaked at about 2.4–2.5 GiB of container memory (Measured).
-**The nine services have never been verified running together.**
+**Release 1 start-up was measured on a GitHub runner (section 10.1); the nine services have never been verified working together.**
 
 | Size | Verdict |
 |---|---|
@@ -325,12 +312,12 @@ Classes: **1** must fix before deployment, **2** must validate on AWS, **3** acc
 |---|---|---|---|
 | 1 | Kafka persistence | done locally | Named volume; recreation tested. Still verify across an EC2 reboot (**2**) |
 | 2 | HTTP timeouts | done locally | Bounded and configurable; no retries. Values are untuned (**2**) |
-| 3 | Production Compose overlay | prepared | Rendered and checked; the release build starts it on a runner, which has not happened yet (**2**). Boot ordering is still open (**1**, Task 22) |
+| 3 | Production Compose overlay | started on a runner | All twelve containers healthy in the Release 1 build. Boot ordering is still open (**1**, Task 22) |
 | 4 | No HTTPS proxy, route allow-list or rate limiting | **1** | Task 21 |
-| 5 | No per-container AWS credential isolation | **1** | Section 4.2, Task 19 |
-| 6 | Images are not readable from a private bucket | **1** | Presigned URLs, section 2.4, Task 19. Upload validation is done |
+| 5 | Per-container AWS credential isolation | prepared locally (**2**) | [Runtime access](aws-runtime-access.md); the instance profile, IMDS block and S3 signatures need the real instance |
+| 6 | Images are not readable from a private bucket | **1** | Code done (section 2.4); role, credentials and a real read remain (Task 19B) |
 | 7 | Unexplained staged E2E failures and MySQL container stop | **2** | Causes unknown. Capture container state, events, OOM flags and host metrics from the first run |
-| 8 | Nine services never verified starting or running together | **2** | |
+| 8 | Nine services never verified working together | **2** | Start-up verified (section 10.1); no end-to-end run |
 | 9 | Credential file reload by the SDK; hop limit behaviour | **2** | |
 | 10 | Outbox late delivery and retries (FAILED rows retried every 15 min, up to 96 times) | **2**, then **3** | Exercise a Kafka outage; delivery is at-least-once, not exactly-once |
 | 11 | Remote calls inside transactions | checkout fixed; **3** for seller, review and product writes; **4** to redesign | A timed-out write can leave two services disagreeing. Watch pool exhaustion |
@@ -386,7 +373,9 @@ timeout values under real load, and all nine services running together.
 **Evidence to keep, saved before teardown** (no account ID, ARNs, public IP, tokens or secrets): release manifests, CI and release runs,
 health of all services, a confirmed order trace across the saga, blocked-path checks, the rollback demonstration, cost and teardown confirmation.
 
-### 10.1 Image publishing (`release.yml`; implemented, never run)
+### 10.1 Image publishing (`release.yml`; Release 1 published)
+
+**Release 1** (2026-12-29): tag `aws-release/1`, commit `8f4ea69`, all four jobs succeeded after manual approval. Archived, validated, ECR and manifest digests match for nine of nine; 1.80 GB compressed. In the build job, nine application and three infrastructure containers became healthy under the production overlay with no restarts or OOM kills, using about 4.1 GiB idle. This shows start-up only; no request crossed services.
 
 Releases come from `deployment/aws-marketplace` without merging into `main`.
 
@@ -456,10 +445,20 @@ The existing E2E scripts need adapting to take images from a manifest.
 2. Before a release with migrations, stop writers and take a logical dump.
 3. Roll forward in dependency order, cart before or with order.
 4. On a failed health gate or smoke test, redeploy the previous manifest, order before cart.
-5. **Do not revert migrations.** Current ones add tables, indexes and one defaulted column, so older code can ignore them.
+5. **Do not revert migrations.** Current ones add tables, indexes and nullable or defaulted columns, so older code can ignore them.
    Older order-service code does not enforce idempotency and has no outbox relay: check for unpublished outbox rows and in-flight orders first.
 6. Flyway's tolerance of a newer schema under older code, and old consumers reading newer events, must be rehearsed (class 2).
-7. Restoring a snapshot loses later writes and can leave MySQL and Kafka inconsistent. Restore both together and only as a last resort.
+7. **Release 2 to Release 1:** catalog's V3 adds a nullable, unique `object_key`. Release 1 starts against it (checked locally with its own JAR) and leaves it alone.
+   What breaks: images uploaded by Release 2 show an unsigned URL that a private bucket refuses; Release 1 uploads go to `products/`, outside the permitted prefix, and fail.
+   Updating a product's images with Release 1 recreates the rows and loses their keys. Cache entries are separate (`product:v2:` and `product:`), but an entry Release 1
+   cached before the upgrade can be up to 30 minutes stale after a rollback, so restart Redis (it is a disposable cache).
+   Rolling back also restores the vulnerable OS packages: do not do it on an internet-facing host without assessing that risk.
+8. Restoring a snapshot loses later writes and can leave MySQL and Kafka inconsistent. Restore both together and only as a last resort.
+
+**Release 1 is not a rollback target on a public host** (proposed): it has the unpatched OS packages and the Spring Boot 3.5.0 libraries, uploads outside
+the permitted S3 prefix, and loses image keys when a product is edited. Demonstrate rollback between two patched releases instead: **Release 2** as the baseline
+and **Release 3**, a later commit with a small visible change and no migration. Deploy 2, upgrade to 3, redeploy the manifest of 2. Same schema, object layout and
+cache format, so only the images change. Rehearse it on the GitHub runner first; Release 1 is only needed there if the 1-to-2 upgrade is to be shown.
 
 No lifecycle policy removes images; both demonstration releases stay until teardown.
 
@@ -470,6 +469,60 @@ No lifecycle policy removes images; both demonstration releases stay until teard
 - Encrypted EBS volume; S3 Block Public Access stays on.
 - Public self-registration and GraphQL introspection are open. No query depth or complexity limit was identified. Short demo windows and proxy rate limits reduce exposure.
 - Use synthetic data only.
+
+### 12.1 Release 1 image findings and remediation
+
+ECR basic scan (operating system packages only), identical in all nine images: 167 entries, 73 distinct CVEs: 2 critical, 33 high, 32 medium, 5 low, 1 undefined.
+All come from the base image, Ubuntu 26.04 in `eclipse-temurin:21-jre`, whose newest tag was still the pinned digest on 2026-12-29.
+Ubuntu had released a fix for both critical ([USN-9884-1](https://ubuntu.com/security/notices/USN-9884-1), `perl-base`) and all 33 high ones; some medium and low ones had none yet.
+
+**Remediation (implemented; needs a Release 2 ECR scan to confirm):** the runtime stage installs Ubuntu updates from the snapshot service at a fixed timestamp.
+Checked locally on a rebuilt `catalog-service` image with Grype 0.124.0, which rates many of these lower than ECR does: OS advisories fell from 117 (base image) to 53,
+both critical CVEs are gone, and no critical or high OS finding remains. The two left with a listed fix (one medium, one low) are reported against `coreutils`; not investigated.
+The image ran as UID 10001 on Java 21, reported ready against a throwaway MySQL, and verified an HTTPS certificate.
+The publishing workflow still does not block on findings. MySQL, Redis and Kafka images are not scanned.
+
+**Java dependencies.** ECR basic scanning does not look inside the JARs, so the nine executable JARs are scanned with Grype 0.124.0
+(database built 2026-12-28, matching on the machine), before and after the upgrade to Spring Boot 3.5.16 with the overrides listed in the README:
+
+| Advisory-and-library matches | Critical | High | Medium | Low | Total | Distinct advisories |
+|---|---|---|---|---|---|---|
+| Spring Boot 3.5.0 (as in Release 1) | 42 | 105 | 87 | 19 | 253 | 240 |
+| After, including `lz4-java` 1.11.4 | 9 | 5 | 5 | 0 | 19 | 16 |
+
+None were introduced. These are version matches. The "use here" column comes from reading the advisory and searching this code and configuration;
+it is not a test and not proof.
+
+**Not accepted by the owner.** All 19 remaining matches:
+
+| Component (matches) | Finding | Exposure assumption | Mitigation proposed | Compatibility of the fix |
+|---|---|---|---|---|
+| `spring-boot`, `-actuator-autoconfigure` 3.5.16 (2 critical) | trailing slash bypasses `EndpointRequest`/`PathRequest` matchers | neither is used; paths are matched as strings | proxy routes only `/graphql` and the upload; no `/actuator` route | free fix only in Spring Boot 4 |
+| `spring-webmvc` 6.2.19 (3 critical matches) | `XsltView` SSRF/code execution; SSE fragment and functional SSE stream corruption | no view rendering, SSE or functional endpoints | same allow-list; keep those features out | Spring Framework 7 (Boot 4) |
+| `spring-webflux` 6.2.19 (2 critical, 1 high) | SSE fragments; functional-endpoint header predicate; WebSocket exception reveals headers | used only as an HTTP client (WebClient) beside Spring MVC | none needed beyond not adding server use | Spring Framework 7 |
+| `spring-beans` (1 high) | memory exhaustion through data-binding paths | no `@ModelAttribute` or data binder in application code; GraphQL argument binding was not analysed | proxy body-size and rate limits (Task 21) | Spring Framework 7 |
+| `spring-web` (1 high, 1 medium) | Jetty cookie loses `SameSite`; XSS through `EscapedErrors` | Tomcat, not Jetty; no HTML error rendering | none needed | Spring Framework 7 |
+| `spring-security-core`, `-web` (3 medium matches) | non-constant-time comparisons; `ELRequestMatcher` evaluates unrestricted expressions | `ELRequestMatcher` is not used; which comparisons this code reaches was not analysed | proxy rate limit | no free 6.5 fix listed |
+| `kafka-clients` 3.9.2 (2 critical) | **broker** memory exhaustion by any client that can connect | the broker (`apache/kafka:3.9.1`) publishes no port; only the project's containers connect | keep it unpublished; no other containers on its network; memory limit and restart | Kafka 4.2.2: broker and clients, a major upgrade not approved |
+| `jjwt-impl` 0.12.6 (1 high) | memory exhaustion by compressed encrypted tokens | only signed tokens are parsed; no decryption key is configured | none needed | no fixed release exists |
+| `guava` 32.1.2, inside `graphql-java` (1 high) | deserialization allocates without bound | nothing deserializes Java objects | do not add Java deserialization | needs a `graphql-java` release |
+| `log4j-api` 2.24.3 (1 medium) | invalid JSON for non-finite numbers | only the bridge to Logback; no `MapMessage` JSON | none needed | 2.25.5, a minor upgrade not approved |
+
+"Not used" comes from reading the advisories and searching the code and configuration; it is not a test or proof.
+The proxy, its allow-list and limits do not exist yet. **Internet exposure stays blocked** until these are removed or the
+owner accepts them in writing.
+
+**Proposed CI step (not implemented).** In the `verify` job, after the JARs are built: download a pinned Grype release, check its SHA-256
+(linux arm64 0.124.0: `aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145`), scan the nine JARs, put new and known findings with the database date
+in the job summary and upload the JSON. Which findings fail the job:
+
+| Fail on | Effect today |
+|---|---|
+| every critical | permanently red (9 matches), so it gets ignored |
+| critical with a fix | still red: the Kafka "fix" is a major upgrade |
+| **critical or high not in a reviewed list (recommended)** | green now; a newly published advisory can fail an unrelated push |
+
+The list is a tracked file of advisory, package, reason and review date. Listed findings are still printed, and an entry past its date fails.
 
 ## 13. Known limitations
 

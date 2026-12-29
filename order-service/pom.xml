@@ -14,10 +14,6 @@
     <artifactId>order-service</artifactId>
     <name>order-service</name>
 
-    <properties>
-        <!-- same override as auth-service and cart-service -->
-        <testcontainers.version>1.21.4</testcontainers.version>
-    </properties>
 
     <dependencies>
 

@@ -20,7 +20,11 @@ public record ProductCacheSnapshot(
         Long categoryId,
         String categoryName,
         Long sellerId,
-        List<String> imageUrls) {
+        List<Image> images) {
+
+    /** Stored addresses and object keys only. Presigned URLs are made after the cache is read. */
+    public record Image(Long id, String url, String objectKey) {
+    }
 
     /**
      * Builds a cache snapshot from a product entity
@@ -35,7 +39,9 @@ public record ProductCacheSnapshot(
                 product.getCategory().getId(),
                 product.getCategory().getName(),
                 product.getSellerId(),
-                product.getImages().stream().map(image -> Objects.requireNonNull(image.getUrl())).toList());
+                product.getImages().stream()
+                        .map(i -> new Image(i.getId(), Objects.requireNonNull(i.getUrl()), i.getObjectKey()))
+                        .toList());
     }
 
     /**
@@ -48,8 +54,11 @@ public record ProductCacheSnapshot(
         Product product = new Product(sellerId, name, description, category, price, quantity);
         product.setId(id);
 
-        for (String url : imageUrls) {
-            product.addImage(new ProductImage(product, url));
+        for (Image cached : images) {
+            ProductImage image = cached.objectKey() == null ? new ProductImage(product, cached.url())
+                    : ProductImage.managed(product, cached.url(), cached.objectKey());
+            image.id = cached.id();
+            product.addImage(image);
         }
 
         return product;

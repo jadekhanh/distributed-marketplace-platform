@@ -1,0 +1,16 @@
+# AWS host only, after the production overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.aws.yml ...
+# Only catalog-service gets AWS credentials: a file the host renews (scripts/deploy/refresh_credentials.py).
+services:
+  catalog-service:
+    environment:
+      AWS_SHARED_CREDENTIALS_FILE: /var/run/marketplace-aws/credentials
+      AWS_EC2_METADATA_DISABLED: "true"
+    volumes:
+      # the directory, not the file: the file is replaced by rename, which a file mount would not see
+      - type: bind
+        source: /run/marketplace/aws
+        target: /var/run/marketplace-aws
+        read_only: true
+        bind:
+          create_host_path: false

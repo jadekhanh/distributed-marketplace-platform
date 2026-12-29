@@ -43,6 +43,13 @@ public class ProductImage {
     public String url;
 
     /**
+     * Key of the object this application uploaded; null for an external URL. Set only by {@link #managed},
+     * which only the upload service calls.
+     */
+    @Column(name = "object_key", unique = true)
+    private String objectKey;
+
+    /**
      * Default constructor
      */
     public ProductImage() {
@@ -55,6 +62,16 @@ public class ProductImage {
         this.product = product;
         this.url = url;
     } 
+
+    public static ProductImage managed(Product product, String url, String objectKey) {
+        ProductImage image = new ProductImage(product, url);
+        image.objectKey = objectKey;
+        return image;
+    }
+
+    public String getObjectKey() {
+        return objectKey;
+    }
 
     /**
      * Get image ID

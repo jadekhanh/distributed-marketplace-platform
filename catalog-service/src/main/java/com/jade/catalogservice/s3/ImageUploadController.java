@@ -21,7 +21,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
-import com.jade.catalogservice.product.Product;
 
 /**
  * Controller for product image uploads
@@ -48,7 +47,7 @@ public class ImageUploadController {
      */
     @PostMapping("/{productId}/images")
     @PreAuthorize("hasRole('SELLER')") // ownership of the product is then checked in ImageUploadService
-    public Product uploadProductImage(@PathVariable Long productId, @RequestParam("file") MultipartFile file) {
+    public UploadedProductResponse uploadProductImage(@PathVariable Long productId, @RequestParam("file") MultipartFile file) {
         return imageUploadService.uploadProductImage(productId, file);
     }
 

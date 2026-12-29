@@ -10,9 +10,6 @@
     </parent>
     <artifactId>cart-service</artifactId>
     <name>cart-service</name>
-    <properties>
-        <testcontainers.version>1.21.4</testcontainers.version>
-    </properties>
     <dependencies>
         <dependency>
             <groupId>com.jade</groupId>

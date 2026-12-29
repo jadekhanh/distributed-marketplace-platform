@@ -81,7 +81,7 @@ Each service is a separate Spring Boot app with its own MySQL database, JWT secu
 **Inside:**
 
 - `product/`, `category/` — entities and services; publishes `PRODUCT_UPDATED` on update
-- `s3/` — S3Service, ImageUploadController (REST multipart upload)
+- `s3/` — S3Service (private storage, presigned reads), ImageUploadController (REST multipart upload)
 - `redis/` — ProductCacheService
 - `kafka/` — ProductEventProducer, ProductUpdatedConsumer (cache invalidation)
 - GraphQL — ProductQuery/Mutation, CategoryQuery/Mutation
@@ -786,7 +786,21 @@ A broker container created before this change kept its data inside the container
 
 ### Product image upload rules
 
-`POST /products/{id}/images` (role `SELLER`, own product) accepts only JPEG and PNG. The leading bytes, the declared content type and a full decode must agree, so SVG, GIF, WebP, mislabeled and truncated files are refused. Limits: 5 MB (`UPLOAD_MAX_FILE_SIZE` for the request, `catalog.image.max-bytes` for the check), 12 megapixels, 8000 px per side, two decodes at a time. The object key is `products/{id}/{random UUID}.{jpg|png}`; the client's file name is ignored. Files are stored as sent, so photo metadata such as GPS tags is **not** removed. `createProduct` and `updateProduct` still accept any image URL string.
+`POST /products/{id}/images` (role `SELLER`, own product) accepts only JPEG and PNG. The leading bytes, the declared content type and a full decode must agree, so SVG, GIF, WebP, mislabeled and truncated files are refused. Limits: 5 MB (`UPLOAD_MAX_FILE_SIZE` for the request, `catalog.image.max-bytes` for the check), 12 megapixels, 8000 px per side, two decodes at a time. Files are stored as sent, so photo metadata such as GPS tags is **not** removed.
+
+**Storage is private.** The object key is `deployment/products/{id}/{random UUID}.{jpg|png}` (the client's file name is ignored). The database holds the key (`product_images.object_key`) and the unsigned object address; the bucket needs no public access. Whenever catalog-service returns such an image (GraphQL `ProductImage.url` and the upload response) it signs a fresh temporary `GET` URL.
+
+| Variable | Default | |
+|---|---|---|
+| `AWS_S3_PREFIX` | `deployment/products/` | lowercase path segments ending in `/` |
+| `AWS_S3_PRESIGNED_URL_TTL` | `PT10M` | 1 minute to 1 hour; startup fails outside this |
+
+- A URL also stops working when the credentials that signed it expire, which can be sooner than the lifetime above. A client with an expired URL queries the product again.
+- Product queries are public, so anyone who can read a product gets a working URL for its images until it expires. A URL already handed out keeps working after the image is removed from the product.
+- Signed URLs are never stored, cached in Redis or logged.
+- Only a key this service generated for that same product is signed. `createProduct` and `updateProduct` still accept external image URLs, which are returned as stored and never fetched; they refuse already signed URLs and URLs of the bucket's managed prefix. Sending back a URL previously returned for one of the product's own images keeps that image.
+- The service needs `s3:PutObject` and `s3:GetObject` on the prefix, and no delete or list permission. Objects therefore stay in the bucket when an image or product is removed, or when the database write after an upload fails (the key is then logged as orphaned). Clean them up by hand or with a lifecycle rule limited to the prefix.
+- Images stored before this change keep their URL unchanged, so a bucket URL from then is readable only if the bucket allows it.
 
 ### Production Compose overlay
 
@@ -797,7 +811,7 @@ python3 scripts/validation/check_prod_compose.py   # renders with synthetic valu
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file <file> config --quiet
 ```
 
-It has **not been started**. It has no entry point until the HTTPS proxy is added, and no AWS credential mechanism yet. Compose itself does not verify that an image reference is a digest; the deployment step must. The overlay needs Docker Compose 2.24 or later for `!reset`.
+It has been started once, on the Release 1 build runner, never on AWS. It has no entry point until the HTTPS proxy is added. AWS credentials come from a further overlay, `docker-compose.aws.yml` (below). Compose itself does not verify that an image reference is a digest; the deployment step must. The overlay needs Docker Compose 2.24 or later for `!reset`.
 
 ### Failure diagnostics
 
@@ -823,7 +837,7 @@ Isolation guarantees (verified by the tests themselves):
 Current limitations:
 
 - Real-MySQL tests cover the auth, order, inventory, payment and cart migrations; the other services' migrations are exercised only by the Compose runs.
-- Maven tests use embedded Kafka (3.9.1, the production version). A real broker is used by the packaged-JAR smoke classes and the scripts under `scripts/validation/`. Nothing exercises S3.
+- Maven tests use embedded Kafka (3.9.2, the client version Spring Boot manages; the production broker image is 3.9.1). A real broker is used by the packaged-JAR smoke classes and the scripts under `scripts/validation/`. S3 is mocked and URL signing uses made-up credentials; nothing contacts S3.
 - Testcontainers is pinned to 1.21.4 in auth-service because the Spring Boot-managed 1.21.0 failed to connect to Docker Engine 29 on the development machine.
 
 ### Continuous integration
@@ -878,9 +892,21 @@ python3 scripts/validation/kafka_persistence.py
 
 **Security.** The CI workflow token is `contents: read`, no job has `id-token: write` or any secret, checkouts do not keep credentials, pull requests use `pull_request` (never `pull_request_target`), and no event data is interpolated into shell commands. Actions are pinned to commit SHAs; the actionlint and gitleaks downloads are checksum-verified. The scan uses gitleaks' default rules with no exceptions. Those rules do **not** flag the low-entropy default credentials that older commits contain (for example the former `k8s/secret.yaml`); treat every value from history as public and never reuse one.
 
+### Dependency versions
+
+Spring Boot 3.5.16, the last 3.5 release, manages most versions. The root `pom.xml` overrides five with newer releases for security fixes: Tomcat 10.1.63, Netty 4.1.142, Jackson 2.21.10, snappy-java 1.1.10.13 (patch releases) and lz4-java 1.11.4 (a minor release above what kafka-clients declares). Remove an override once a managed version reaches it. Known findings that remain are listed in [the plan](docs/aws-deployment-plan.md), section 12.1.
+
+### AWS runtime access
+
+On the planned EC2 host only catalog-service can use S3, with temporary credentials the host renews, and secrets come from Parameter Store. Design, policies and owner steps: [docs/aws-runtime-access.md](docs/aws-runtime-access.md). Check the files with `python3 scripts/deploy/test_deploy.py` and `python3 scripts/deploy/check_aws_compose.py`.
+
 ### Release images
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) publishes the nine `linux/arm64` images to private Amazon ECR. **It has never run; no image has been published.**
+[`.github/workflows/release.yml`](.github/workflows/release.yml) publishes the nine `linux/arm64` images to private Amazon ECR.
+
+**Release 1** (`aws-release/1`, commit `8f4ea69`) was [published](https://github.com/jadekhanh/distributed-marketplace-platform/releases/tag/aws-release/1) on 2026-12-29 and verified: the archived, validated, ECR and manifest digests are identical for all nine; 1.80 GB compressed in total. During its build all nine services and MySQL, Redis and Kafka reported healthy under the production overlay, using about 4.1 GiB idle. That is a startup check, **not** an end-to-end test, and nothing has been deployed. Its images have known vulnerabilities in operating system packages and in Java libraries (see [the plan](docs/aws-deployment-plan.md), section 12.1), so do not expose them to the internet without assessing them.
+
+**Current state.** Release 2 (dependency and OS updates, private S3 images) is pending: it has no tag and no published images. The AWS runtime infrastructure is prepared locally and **nothing is deployed**. The plan is one EC2 instance in `us-east-2` for at most 2 hours, within a USD 5 total project budget. Rollback is to be demonstrated between Release 2 and a later Release 3, not back to Release 1. Security findings remain open and unaccepted.
 
 Trigger: pushing a protected tag `aws-release/<number>`, nothing else.
 
@@ -897,6 +923,8 @@ To deploy, the image variables of the production overlay are rendered from a man
 gh release download aws-release/1 --pattern release-manifest.json
 AWS_ACCOUNT_ID=<12 digits> python3 scripts/release/manifest.py render release-manifest.json
 ```
+
+**Base image updates.** Both base images are pinned by digest in `Dockerfile` and `release.yml` (a test requires them to match). The runtime stage also installs Ubuntu updates as of `ARG UBUNTU_SNAPSHOT`, so a commit rebuilds with the same package versions. To take new fixes, move that timestamp forward (and the digests when newer base images are published), rebuild, and check the new image scan.
 
 Details and limits: [docs/aws-deployment-plan.md](docs/aws-deployment-plan.md), "Image publishing".
 

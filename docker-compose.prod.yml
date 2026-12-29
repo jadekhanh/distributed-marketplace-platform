@@ -108,6 +108,8 @@ services:
       <<: *client-env
       AWS_REGION: ${AWS_REGION:?AWS_REGION must be set}
       AWS_S3_BUCKET: ${AWS_S3_BUCKET:?AWS_S3_BUCKET must be set}
+      AWS_S3_PREFIX: ${AWS_S3_PREFIX:-deployment/products/}
+      AWS_S3_PRESIGNED_URL_TTL: ${AWS_S3_PRESIGNED_URL_TTL:-PT10M}
 
   cart-service:
     <<: *app

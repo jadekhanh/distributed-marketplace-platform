@@ -11,10 +11,6 @@
     <artifactId>auth-service</artifactId>
     <name>auth-service</name>
 
-    <properties>
-        <!-- Spring Boot 3.5.0 manages 1.21.0. Verified (Task 04A): against Docker Engine 29.5.2 on this host 1.21.0 gets HTTP 400 from the daemon and finds no Docker environment; 1.21.4 (docker-java 3.4.2) works. Remove once Boot manages >= 1.21.4. -->
-        <testcontainers.version>1.21.4</testcontainers.version>
-    </properties>
     <dependencies>
         <dependency>
             <groupId>com.jade</groupId>

@@ -27,8 +27,9 @@ import org.springframework.stereotype.Service;
 public class ProductCacheService {
 
 
-    // product key "product:" + productId (e.g., product:1)
-    private static final String PRODUCT_KEY_PREFIX = "product:";
+    // "product:v2:" + productId. The version changes with the snapshot format, so that a release never reads
+    // another release's entries (also after a rollback).
+    private static final String PRODUCT_KEY_PREFIX = "product:v2:";
     // TTL = time to live = Redis deletes the cache entry after 30 minutes
     private static final Duration PRODUCT_CACHE_TTL = Duration.ofMinutes(30);
     // Spring helper class talking to Redis

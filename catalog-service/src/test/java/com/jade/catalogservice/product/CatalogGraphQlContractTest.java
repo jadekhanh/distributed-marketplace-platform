@@ -17,13 +17,14 @@ import com.jade.catalogservice.category.CategoryQuery;
 import com.jade.catalogservice.category.CategoryService;
 
 /** Real schema + real resolvers, services as test doubles, synthetic data only. */
-@GraphQlTest({ ProductQuery.class, CategoryQuery.class })
+@GraphQlTest({ ProductQuery.class, CategoryQuery.class, com.jade.catalogservice.s3.ProductImageUrlResolver.class })
 @org.springframework.context.annotation.Import(StockReader.class)
 class CatalogGraphQlContractTest {
 
     @Autowired GraphQlTester graphQl;
     @MockitoBean ProductService productService;
     @MockitoBean CategoryService categoryService;
+    @MockitoBean com.jade.catalogservice.s3.S3Service s3Service;
     @MockitoBean com.jade.catalogservice.client.InventoryServiceClient inventoryServiceClient;
 
     @Test
@@ -35,6 +36,8 @@ class CatalogGraphQlContractTest {
         ProductImage image = new ProductImage(product, "https://example.test/a.png");
         ReflectionTestUtils.setField(image, "id", 7L);
         product.addImage(image);
+        // the url field goes through the signer, so that managed images are signed on every read
+        when(s3Service.viewUrl(image)).thenReturn("https://signed.example.test/a.png");
         when(productService.findAllProductsBySeller(3L)).thenReturn(List.of(product));
 
         graphQl.document("""
@@ -49,7 +52,7 @@ class CatalogGraphQlContractTest {
                 .path("productsBySeller[0].price").entity(Double.class).isEqualTo(9.99)
                 .path("productsBySeller[0].quantity").entity(Integer.class).isEqualTo(5)
                 .path("productsBySeller[0].category.name").entity(String.class).isEqualTo("Plushies")
-                .path("productsBySeller[0].images[0].url").entity(String.class).isEqualTo("https://example.test/a.png")
+                .path("productsBySeller[0].images[0].url").entity(String.class).isEqualTo("https://signed.example.test/a.png")
                 .path("productsBySeller[0].images[0].product.id").entity(String.class).isEqualTo("10");
     }
 
