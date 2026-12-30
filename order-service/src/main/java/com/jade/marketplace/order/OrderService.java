@@ -99,10 +99,11 @@ public class OrderService {
     }
 
     /**
-     * Returns an order only if the current user is the buyer or an admin
+     * Returns an order, with its items and address, only if the current user is the buyer or an admin
      */
     public Order findByIdForCurrentUser(@NonNull Long id) {
-        Order order = findById(id);
+        Order order = orderRepository.findWithDetailsById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Cannot find order by its id: " + id));
         requireBuyerOrAdmin(order);
         return order;
     }
@@ -277,7 +278,7 @@ public class OrderService {
         Order savedOrder = orderRepository.save(order);
         publishOrderCancelledEvents(savedOrder);
 
-        return savedOrder;
+        return loaded(savedOrder);
     }
 
     /**

@@ -58,6 +58,7 @@ class OrderOwnershipTest {
         order = new Order(1L, new BigDecimal("10.00"));
         order.addItem(new OrderItem(30L, "Synthetic Plush", 5L, 1, new BigDecimal("10.00")));
         when(orderRepository.findById(100L)).thenReturn(Optional.of(order));
+        when(orderRepository.findWithDetailsById(100L)).thenReturn(Optional.of(order)); // API reads
         when(orderRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(order)); // status changes lock the row
         when(orderRepository.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
     }
