@@ -6,6 +6,9 @@ import com.jade.internalauth.InternalServiceTokens;
 import com.jade.internalauth.ServiceAuthExchangeFilter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+
+import com.jade.marketplace.exception.ValidationException;
 
 /**
  * HTTP client that calls cart-service to read and clear the buyer's cart at
@@ -39,13 +42,18 @@ public class CartServiceClient {
      * Loads the current user's shopping cart before placing an order
      */
     public CartDto getMyCart() {
-        // send GET request to cart-service
-        return webClient.get()
-                .uri("/internal/carts/me") // internal endpoint for current user's cart
-                .headers(headers -> applyAuth(headers)) // forward JWT from current request
-                .retrieve() // execute request and read response body
-                .bodyToMono(CartDto.class) // map JSON to cart DTO
-                .block(); // wait for HTTP call to finish
+        try {
+            return webClient.get()
+                    .uri("/internal/carts/me") // internal endpoint for current user's cart
+                    .headers(headers -> applyAuth(headers)) // forward JWT from current request
+                    .retrieve() // execute request and read response body
+                    .bodyToMono(CartDto.class) // map JSON to cart DTO
+                    .block(); // wait for HTTP call to finish
+        } catch (WebClientResponseException.Conflict e) {
+            // no cause attached: the buyer is told about the cart, not that a service refused a call
+            throw new ValidationException(
+                    "A product in your cart is no longer available. Remove it and try again.");
+        }
     }
 
     /**

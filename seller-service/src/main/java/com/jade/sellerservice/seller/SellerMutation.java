@@ -41,12 +41,12 @@ public class SellerMutation {
     }
 
     /**
-     * Deletes a seller profile for the current user
+     * Closes the current user's storefront. The name is kept for API compatibility: the profile is not deleted
      */
     @MutationMapping
     @PreAuthorize("hasRole('SELLER')")
     public boolean deleteMySellerProfile() {
-        return sellerService.deleteSellerProfile();
+        return sellerService.closeSellerProfile();
     }
 
     /**

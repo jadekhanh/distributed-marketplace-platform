@@ -1,5 +1,10 @@
 package com.jade.cartservice.internal;
 
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
+
+import com.jade.cartservice.exception.ResourceNotFoundException;
 import com.jade.internalauth.InternalAuthorization;
 import org.springframework.security.access.prepost.PreAuthorize;
 import java.math.BigDecimal;
@@ -63,6 +68,15 @@ public class InternalCartController {
         // Returns a 204 No Content (success, nothing to return) response with an empty
         // body
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * A cart holding a product that can no longer be bought cannot be checked out: 409, which order-service
+     * reports to the buyer
+     */
+    @ExceptionHandler(ResourceNotFoundException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public void productUnavailable() {
     }
 
     /**

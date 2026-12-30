@@ -3,10 +3,15 @@ package com.jade.catalogservice.category;
 import java.util.List;
 import java.util.Objects;
 
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
 
 import com.jade.catalogservice.exception.ResourceNotFoundException;
+import com.jade.catalogservice.client.SellerServiceClient;
+import com.jade.catalogservice.common.constants.RoleConstants;
 import com.jade.catalogservice.exception.ValidationException;
 
 /**
@@ -21,16 +26,19 @@ import com.jade.catalogservice.exception.ValidationException;
 public class CategoryService {
 
     private final CategoryRepository categoryRepository;
+    private final SellerServiceClient sellerServiceClient;
 
     // constructor
-    public CategoryService(CategoryRepository categoryRepository) {
+    public CategoryService(CategoryRepository categoryRepository, SellerServiceClient sellerServiceClient) {
         this.categoryRepository = categoryRepository;
+        this.sellerServiceClient = sellerServiceClient;
     }
 
     /**
      * Create a new category
      */
     public Category createCategory(CreateCategoryRequest request) {
+        requireNotSuspendedSeller();
 
         // check if category is already created
         if (categoryRepository.existsByName(request.name())) {
@@ -93,5 +101,25 @@ public class CategoryService {
         categoryRepository.delete(Objects.requireNonNull(category));
 
         return true;
+    }
+
+    /**
+     * A closed or deactivated seller keeps the SELLER role for existing orders, so it is refused here. Admins are
+     * not asked, and a SELLER with no profile has nothing that could be suspended. Any other lookup failure
+     * propagates.
+     */
+    private void requireNotSuspendedSeller() {
+        Authentication caller = SecurityContextHolder.getContext().getAuthentication();
+        if (caller != null && caller.getAuthorities().stream()
+                .anyMatch(authority -> authority.getAuthority().equals(RoleConstants.ROLE_ADMIN))) {
+            return;
+        }
+        try {
+            if (!sellerServiceClient.getMySellerProfile().active()) {
+                throw new ValidationException("Seller profile is deactivated");
+            }
+        } catch (WebClientResponseException.NotFound e) {
+            // no seller profile
+        }
     }
 }

@@ -42,32 +42,6 @@ public class AuthServiceClient {
                 .block(); // wait for HTTP call to finish
     }
 
-    /**
-     * Removes the SELLER role from the currently logged-in user in auth-service
-     */
-    public void removeSellerRole() {
-        // send DELETE request to auth-service
-        webClient.delete()
-                .uri("/internal/users/me/roles/seller") // internal endpoint for removing SELLER role
-                .headers(headers -> applyAuth(headers)) // forward JWT from current request
-                .retrieve() // execute request and read response status
-                .toBodilessEntity() // ignore response body
-                .block(); // wait for HTTP call to finish
-    }
-
-    /**
-     * Removes the SELLER role from a user by id when an admin deactivates a seller
-     */
-    public void removeSellerRoleForUser(Long userId) {
-        // send DELETE request to auth-service
-        webClient.delete()
-                .uri("/internal/users/{userId}/roles/seller", userId) // admin endpoint to remove SELLER role
-                .headers(headers -> applyAuth(headers)) // forward JWT from current request
-                .retrieve() // execute request and read response status
-                .toBodilessEntity() // ignore response body
-                .block(); // wait for HTTP call to finish
-    }
-
     private void applyAuth(org.springframework.http.HttpHeaders headers) {
         // read Bearer token from the incoming seller-service request
         String authorization = AuthHeaderProvider.getAuthorizationHeader();

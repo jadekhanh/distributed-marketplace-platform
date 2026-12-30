@@ -2,6 +2,8 @@ package com.jade.sellerservice.seller;
 
 import java.time.LocalDateTime;
 
+import org.hibernate.annotations.DynamicUpdate;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -10,6 +12,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 @Entity
+// write only changed columns: an edit in flight must not put back the active flag a closure has just cleared
+@DynamicUpdate
 @Table(name = "seller_profiles")
 public class SellerProfile {
 

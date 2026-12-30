@@ -59,6 +59,7 @@ extend type Query {
 extend type Mutation {
   createSellerProfile(request: CreateSellerProfileRequest!): SellerProfile!
   updateMySellerProfile(request: UpdateSellerProfileRequest!): SellerProfile!
+  "Closes the storefront: it stops selling and cannot be reopened. Nothing is deleted."
   deleteMySellerProfile: Boolean!
   deactivateSeller(id: ID!): SellerProfile!
 }

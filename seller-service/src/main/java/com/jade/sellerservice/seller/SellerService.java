@@ -104,7 +104,8 @@ public class SellerService {
     }
 
     /**
-     * Deactivates a seller profile and removes the SELLER role in auth-service
+     * Suspends new selling for a storefront (admin). The profile and the SELLER role stay, so that the owner can
+     * still ship and deliver existing orders: this is not a fraud suspension or an account ban.
      */
     @Transactional
     public SellerProfile deactivateSellerProfile(Long id) {
@@ -113,20 +114,19 @@ public class SellerService {
             throw new ValidationException("Seller profile is already inactive");
         }
         sellerProfile.deactivate();
-        SellerProfile savedProfile = sellerRepository.save(sellerProfile);
-        authServiceClient.removeSellerRoleForUser(savedProfile.getUserId());
-        return savedProfile;
+        return sellerRepository.save(sellerProfile);
     }
 
     /**
-     * Deletes the current user's seller profile and removes the SELLER role in
-     * auth-service
+     * Closes the current user's storefront. Nothing is deleted: existing orders name this profile, and only its
+     * owner can fulfil them. A closed store cannot be reopened or replaced by a new one.
      */
     @Transactional
-    public boolean deleteSellerProfile() {
+    public boolean closeSellerProfile() {
         SellerProfile sellerProfile = getSellerProfile();
-        sellerRepository.delete(sellerProfile);
-        authServiceClient.removeSellerRole();
+        ensureSellerIsActive(sellerProfile);
+        sellerProfile.deactivate();
+        sellerRepository.save(sellerProfile);
         return true;
     }
 }

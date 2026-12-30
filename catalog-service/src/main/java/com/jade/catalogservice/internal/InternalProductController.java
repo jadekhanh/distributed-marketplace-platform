@@ -5,12 +5,16 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.stream.IntStream;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.lang.NonNull;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.jade.catalogservice.exception.ResourceNotFoundException;
 import com.jade.catalogservice.product.Product;
 import com.jade.catalogservice.product.ProductService;
 import com.jade.catalogservice.product.StockReader;
@@ -59,6 +63,15 @@ public class InternalProductController {
                         products.get(i).getPrice(),
                         stock.get(i)))
                 .toList();
+    }
+
+    /**
+     * A product that does not exist or is no longer offered is a 404, so that callers can tell it apart from a
+     * failure here
+     */
+    @ExceptionHandler(ResourceNotFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public void productNotFound() {
     }
 
     /**

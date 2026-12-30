@@ -1,5 +1,6 @@
 package com.jade.catalogservice.product;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Optional;
@@ -9,13 +10,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 
+import com.jade.internalauth.http.RemoteFailure;
 import com.jade.catalogservice.category.Category;
 import com.jade.catalogservice.category.CategoryRepository;
 import com.jade.catalogservice.client.InventoryServiceClient;
@@ -32,6 +38,10 @@ import jakarta.transaction.Transactional;
 
 @Service
 public class ProductService {
+
+    private static final Logger log = LoggerFactory.getLogger(ProductService.class);
+    private static final long SELLER_WARNING_INTERVAL_NANOS = Duration.ofMinutes(1).toNanos();
+    private final Map<String, Long> lastSellerWarning = new ConcurrentHashMap<>();
 
     private final ProductRepository productRepository;
     private final SellerServiceClient sellerServiceClient;
@@ -58,13 +68,16 @@ public class ProductService {
 
     /**
      * Returns a product by id from Redis cache if exists, otherwise from MySQL,
-     * then caches the result
+     * then caches the result. The seller is checked on every read: the cache holds the product, never whether
+     * it may be shown.
      */
     public @NonNull Product findById(@NonNull Long id) {
         String cachedProductJson = productCacheService.getCachedProduct(id);
 
         if (cachedProductJson != null) {
-            return Objects.requireNonNull(productCacheSerializer.deserialize(cachedProductJson));
+            Product cached = Objects.requireNonNull(productCacheSerializer.deserialize(cachedProductJson));
+            ensureProductSellerIsActive(cached);
+            return cached;
         }
 
         String generation = productCacheService.generation(id); // before the database read
@@ -121,7 +134,7 @@ public class ProductService {
     }
 
     /**
-     * Excludes products whose seller profile has been deactivated
+     * Excludes products whose seller profile has been deactivated or deleted
      */
     private List<Product> filterVisibleProducts(List<Product> products) {
         Map<Long, Boolean> sellerActiveCache = new HashMap<>();
@@ -131,7 +144,7 @@ public class ProductService {
     }
 
     /**
-     * Hides a product when its seller is inactive by throwing 404
+     * Hides a product when its seller is inactive or gone by throwing 404
      */
     private void ensureProductSellerIsActive(Product product) {
         if (!isSellerActive(product.getSellerId(), new HashMap<>())) {
@@ -141,10 +154,33 @@ public class ProductService {
 
     /**
      * Returns whether a seller profile is active, caching lookups within one
-     * request
+     * request. Only a 404 means the seller is gone; any other failure propagates, so that an outage is never
+     * mistaken for a deletion.
      */
     private boolean isSellerActive(Long sellerProfileId, Map<Long, Boolean> cache) {
-        return cache.computeIfAbsent(sellerProfileId, id -> sellerServiceClient.getSellerProfile(id).active());
+        return cache.computeIfAbsent(sellerProfileId, id -> {
+            try {
+                return sellerServiceClient.getSellerProfile(id).active();
+            } catch (WebClientResponseException.NotFound e) {
+                // profiles are never deleted, so this points at bad data or a wrong seller-service address
+                warnSellerLookup(id, "seller not found");
+                return false;
+            } catch (RuntimeException e) {
+                warnSellerLookup(id, RemoteFailure.classify(e).map(Enum::name).orElse(e.getClass().getSimpleName()));
+                throw e;
+            }
+        });
+    }
+
+    /** One line per kind of failure per interval, with no address, header or body from the other service. */
+    private void warnSellerLookup(Long sellerProfileId, String kind) {
+        long now = System.nanoTime();
+        Long last = lastSellerWarning.get(kind);
+        if (last == null || now - last >= SELLER_WARNING_INTERVAL_NANOS) {
+            lastSellerWarning.put(kind, now);
+            log.warn("Seller lookup for product visibility: {} (seller {}); repeats are not logged for a minute",
+                    kind, sellerProfileId);
+        }
     }
 
     /**

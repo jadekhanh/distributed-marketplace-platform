@@ -1,12 +1,16 @@
 package com.jade.sellerservice.internal;
 
 import com.jade.internalauth.InternalAuthorization;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.jade.sellerservice.exception.ResourceNotFoundException;
 import com.jade.sellerservice.seller.SellerProfile;
 import com.jade.sellerservice.seller.SellerService;
 
@@ -45,6 +49,14 @@ public class InternalSellerController {
     public SellerProfileResponse getSellerProfile(@PathVariable Long id) {
         // toReponse() = helper method that converts a SellerProfile entity to JSON
         return toResponse(sellerService.findById(id));
+    }
+
+    /**
+     * A seller that does not exist is a 404, so that callers can tell it apart from this service failing
+     */
+    @ExceptionHandler(ResourceNotFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public void sellerNotFound() {
     }
 
     /**

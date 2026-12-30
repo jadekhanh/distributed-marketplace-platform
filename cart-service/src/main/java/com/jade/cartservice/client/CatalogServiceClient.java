@@ -8,6 +8,9 @@ import com.jade.internalauth.InternalServiceTokens;
 import com.jade.internalauth.ServiceAuthExchangeFilter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+
+import com.jade.cartservice.exception.ResourceNotFoundException;
 
 /**
  * HTTP client that calls catalog-service to load product details for cart items
@@ -40,13 +43,17 @@ public class CatalogServiceClient {
      * Loads one product by id for price and seller validation
      */
     public ProductDto getProduct(Long productId) {
-        // send GET request to catalog-service
-        return webClient.get()
-                .uri("/internal/products/{id}", productId) // internal product lookup by id
-                .headers(headers -> applyAuth(headers)) // forward JWT from current request
-                .retrieve() // execute request and read response body
-                .bodyToMono(ProductDto.class) // map JSON to product DTO
-                .block(); // wait for HTTP call to finish
+        try {
+            return webClient.get()
+                    .uri("/internal/products/{id}", productId) // internal product lookup by id
+                    .headers(headers -> applyAuth(headers)) // forward JWT from current request
+                    .retrieve() // execute request and read response body
+                    .bodyToMono(ProductDto.class) // map JSON to product DTO
+                    .block(); // wait for HTTP call to finish
+        } catch (WebClientResponseException.NotFound e) {
+            // no cause attached: the buyer is told about the product, not that a service refused a call
+            throw new ResourceNotFoundException("Product is no longer available: " + productId);
+        }
     }
 
     /**
