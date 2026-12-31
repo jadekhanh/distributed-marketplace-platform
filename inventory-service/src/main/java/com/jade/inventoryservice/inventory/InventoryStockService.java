@@ -18,26 +18,6 @@ public class InventoryStockService {
     }
 
     /**
-     * Locks inventory and moves available stock into reserved stock for checkout
-     */
-    @Transactional
-    public Inventory reserveStock(@NonNull Long productId, Integer quantity) {
-        Inventory inventory = inventoryRepository.findByProductIdForUpdate(productId)
-                .orElseThrow(() -> new ResourceNotFoundException("Inventory not found for product id: " + productId));
-
-        if (quantity == null || quantity <= 0) {
-            throw new IllegalArgumentException("Quantity must be greater than 0");
-        }
-
-        if (!inventory.canReserve(quantity)) {
-            throw new ProductOutOfStockException("Not enough inventory for product id: " + productId);
-        }
-
-        inventory.makeReservation(quantity);
-        return inventoryRepository.save(inventory);
-    }
-
-    /**
      * Converts reserved stock into a confirmed sale after payment succeeds
      */
     @Transactional

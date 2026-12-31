@@ -12,7 +12,7 @@ spring:
   flyway:
     enabled: true
     # Schema changes run under a separate DDL-capable account when MYSQL_MIGRATION_USER/PASSWORD are set;
-    # otherwise they fall back to the runtime account (which only has DML rights in the shipped setup). Compose and Kubernetes set MYSQL_REQUIRE_MIGRATION_ACCOUNT=true, which makes the fallback a startup error.
+    # otherwise they fall back to the runtime account (which only has DML rights in the shipped setup). Compose sets MYSQL_REQUIRE_MIGRATION_ACCOUNT=true, which makes the fallback a startup error.
     user: ${MYSQL_MIGRATION_USER:${MYSQL_USER}}
     password: ${MYSQL_MIGRATION_PASSWORD:${MYSQL_PASSWORD}}
   graphql:

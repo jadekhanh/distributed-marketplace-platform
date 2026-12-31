@@ -84,6 +84,6 @@ public class PaymentFulfillmentService {
      * Generates a fake refund transaction id for simulated refunds
      */
     private String createRefundTransactionId() {
-        return "byeplushies" + UUID.randomUUID();
+        return "refund-" + UUID.randomUUID();
     }
 }

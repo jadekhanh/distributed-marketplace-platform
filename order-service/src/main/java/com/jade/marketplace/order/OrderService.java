@@ -26,7 +26,6 @@ import com.jade.marketplace.client.CartDto;
 import com.jade.marketplace.client.CartItemDto;
 import com.jade.marketplace.client.CartServiceClient;
 import com.jade.marketplace.client.InventoryServiceClient;
-import com.jade.marketplace.client.NotificationServiceClient;
 import com.jade.marketplace.client.SellerProfileDto;
 import com.jade.marketplace.client.SellerServiceClient;
 import com.jade.marketplace.exception.OrderProcessingException;
@@ -82,7 +81,6 @@ public class OrderService {
             UserService userService,
             SellerServiceClient sellerServiceClient,
             ShippingAddressService shippingAddressService,
-            NotificationServiceClient notificationServiceClient,
             OrderEventProducer orderEventProducer,
             InventoryServiceClient inventoryServiceClient,
             PlatformTransactionManager transactionManager) {

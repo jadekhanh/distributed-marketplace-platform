@@ -31,7 +31,6 @@
 **/*.tfvars
 
 # --- deployment descriptors and docs (not needed to compile) ---
-k8s
 docker-compose*.yml
 docker-compose*.yaml
 Dockerfile*

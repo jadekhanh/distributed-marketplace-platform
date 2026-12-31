@@ -11,11 +11,6 @@ import org.springframework.stereotype.Service;
 /**
  * Handles Redis-caching for product-related data to avoid repeatedly querying MySQL for frequently viewed products
  * 
- * Note:
- * EV has 2 common uses:
- * 1. Caching: this project
- * 2: Distributed locking / coordination: my EV project
- * 
  * With Redis, for a product that is recently viewed, subsequent requests touch MySQL 
  * 
  * Flow:

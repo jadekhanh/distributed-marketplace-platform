@@ -400,17 +400,6 @@ class ServiceDatabasePrivilegesMySqlIT {
     }
 
     @Test
-    void kubernetesInitConfigMapCarriesTheSameScript() throws Exception {
-        String script = Files.readString(REPO.resolve("scripts/mysql/init-accounts.sh"), StandardCharsets.UTF_8);
-        StringBuilder indented = new StringBuilder();
-        for (String line : script.stripTrailing().split("\n", -1)) {
-            indented.append(line.isEmpty() ? "" : "    " + line).append('\n');
-        }
-        String cm = Files.readString(REPO.resolve("k8s/infra/mysql-init-configmap.yaml"), StandardCharsets.UTF_8);
-        assertThat(cm).contains(indented.toString());
-    }
-
-    @Test
     void noAccountOrGrantIsGlobalOrCarriesGrantOption() throws Exception {
         try (Connection c = root(); Statement st = c.createStatement();
                 ResultSet rs = st.executeQuery("SELECT user FROM mysql.user WHERE user LIKE 'mp\\_%' AND (Grant_priv = 'Y' OR Super_priv = 'Y' OR Create_user_priv = 'Y' OR Select_priv = 'Y' OR Create_priv = 'Y')")) {

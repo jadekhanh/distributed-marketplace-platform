@@ -33,7 +33,6 @@ import com.jade.marketplace.client.CartDto;
 import com.jade.marketplace.client.CartItemDto;
 import com.jade.marketplace.client.CartServiceClient;
 import com.jade.marketplace.client.InventoryServiceClient;
-import com.jade.marketplace.client.NotificationServiceClient;
 import com.jade.marketplace.order.Order;
 import com.jade.marketplace.order.OrderRepository;
 import com.jade.marketplace.order.OrderStatus;
@@ -71,10 +70,6 @@ public class MarketplaceFlowIntegrationTest {
     // fake inventory HTTP calls during checkout validation
     @MockitoBean
     private InventoryServiceClient inventoryServiceClient;
-
-    // fake notification HTTP calls after order events
-    @MockitoBean
-    private NotificationServiceClient notificationServiceClient;
 
     // start inventory-service and payment-service in-process before all tests run
     @BeforeAll
@@ -137,10 +132,6 @@ public class MarketplaceFlowIntegrationTest {
         // this stub skips real validation and always succeeds for any product id and
         // quantity
         doNothing().when(inventoryServiceClient).validateAvailableStock(anyLong(), anyInt());
-
-        // order flow may notify the user via notification service, this stub skips
-        // notification calls so notification-service isn't needed
-        doNothing().when(notificationServiceClient).createNotificationForUser(anyLong(), anyString(), anyString());
 
         // build a GraphQL client that sends the buyer JWT on every request
         // this lets the test call placeOrder as a logged-in buyer like a real client

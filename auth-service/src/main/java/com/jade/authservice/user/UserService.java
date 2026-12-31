@@ -104,7 +104,7 @@ public class UserService {
          * Authentication object used by Spring to store information about a logged-in
          * user
          * Example:
-         * Name: plushies@gmail.com
+         * Name: buyer@example.com
          * Role: BUYER
          * Authenticated: true
          * 

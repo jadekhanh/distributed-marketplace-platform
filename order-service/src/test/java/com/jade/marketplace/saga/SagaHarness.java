@@ -102,7 +102,6 @@ final class SagaHarness implements AutoCloseable {
                 "--services.inventory-service.url=http://127.0.0.1:"
                         + inventory.getEnvironment().getProperty("local.server.port"),
                 "--services.seller-service.url=" + unreachable,
-                "--services.notification-service.url=" + unreachable,
                 "--services.payment-service.url=" + unreachable,
                 "--services.auth-service.url=" + unreachable);
     }

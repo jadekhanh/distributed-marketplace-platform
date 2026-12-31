@@ -37,7 +37,7 @@ public class IsolatedTestEnvironmentGuard implements ApplicationContextInitializ
 
     private static final List<String> SERVICE_URL_KEYS = List.of(
             "services.cart-service.url", "services.inventory-service.url", "services.seller-service.url",
-            "services.notification-service.url", "services.payment-service.url", "services.auth-service.url");
+            "services.payment-service.url", "services.auth-service.url");
 
     private static final List<String> KAFKA_BOOTSTRAP_KEYS = List.of(
             "spring.kafka.bootstrap-servers", "spring.kafka.producer.bootstrap-servers",

@@ -21,7 +21,6 @@ import org.springframework.data.domain.Sort;
 
 import com.jade.marketplace.client.CartServiceClient;
 import com.jade.marketplace.client.InventoryServiceClient;
-import com.jade.marketplace.client.NotificationServiceClient;
 import com.jade.marketplace.client.PaymentDto;
 import com.jade.marketplace.client.PaymentServiceClient;
 import com.jade.marketplace.client.SellerProfileDto;
@@ -53,7 +52,7 @@ class OrderOwnershipTest {
     void setUp() {
         orderService = new OrderService(mock(com.jade.marketplace.order.idempotency.CheckoutRequestRepository.class), orderRepository,
                 mock(OrderFulfillmentRepository.class), mock(CartServiceClient.class), userService, sellerClient,
-                mock(ShippingAddressService.class), mock(NotificationServiceClient.class), producer,
+                mock(ShippingAddressService.class), producer,
                 mock(InventoryServiceClient.class), mock(org.springframework.transaction.PlatformTransactionManager.class));
         paymentService = new PaymentService(paymentClient, orderService);
         order = new Order(1L, new BigDecimal("10.00"));

@@ -24,6 +24,6 @@ public class SimulatedPaymentProvider implements PaymentProvider {
         if (declineAbove != null && amount.compareTo(declineAbove) > 0) {
             return Charge.declined("Declined by the payment simulator");
         }
-        return Charge.approved("helloplushies" + UUID.randomUUID());
+        return Charge.approved("charge-" + UUID.randomUUID());
     }
 }

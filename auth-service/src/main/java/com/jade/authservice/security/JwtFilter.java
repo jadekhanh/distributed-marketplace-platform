@@ -108,7 +108,6 @@ public class JwtFilter extends OncePerRequestFilter {
         }
 
         // pass this request to next controller, filter, endpoint
-        // conceptually similar to nextFunction() in TypeScript
         filterChain.doFilter(request, response);
     }
 }

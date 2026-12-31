@@ -26,7 +26,6 @@ import com.jade.marketplace.client.CartDto;
 import com.jade.marketplace.client.CartItemDto;
 import com.jade.marketplace.client.CartServiceClient;
 import com.jade.marketplace.client.InventoryServiceClient;
-import com.jade.marketplace.client.NotificationServiceClient;
 import com.jade.marketplace.client.SellerProfileDto;
 import com.jade.marketplace.client.SellerServiceClient;
 import com.jade.marketplace.kafka.producer.OrderEventProducer;
@@ -68,7 +67,7 @@ class OrderTransactionBoundaryTest {
     private final OrderRepository orders = mock(OrderRepository.class);
     private final UserService users = mock(UserService.class);
     private final OrderService service = new OrderService(requests, orders, mock(OrderFulfillmentRepository.class), cart, users, seller,
-            mock(ShippingAddressService.class), mock(NotificationServiceClient.class),
+            mock(ShippingAddressService.class),
             mock(OrderEventProducer.class), inventory, transactions);
 
     @BeforeEach

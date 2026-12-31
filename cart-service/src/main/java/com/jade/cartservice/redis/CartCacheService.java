@@ -15,11 +15,6 @@ import io.micrometer.common.lang.NonNull;
  * 
  * Customers might want to retrieve cart multiple times before checking out
  * 
- * Note:
- * EV has 2 common uses:
- * 1. Caching: this project
- * 2: Distributed locking / coordination: my EV project
- * 
  * With Redis, for a cart that is recently viewed, subsequent requests touch MySQL 
  * 
  * Flow:

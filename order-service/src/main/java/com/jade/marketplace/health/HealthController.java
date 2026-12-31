@@ -14,8 +14,8 @@ public class HealthController {
     @GetMapping("/health")
     public HealthResponse health() {
         return new HealthResponse(
-                "plushies up!",
-                "jade-and-plushies-gang-distributed-marketplace-platform",
+                "order-service up",
+                "distributed-marketplace-platform",
                 LocalDateTime.now());
     }
 }

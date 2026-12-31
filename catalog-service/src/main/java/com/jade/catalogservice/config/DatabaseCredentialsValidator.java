@@ -29,7 +29,7 @@ public class DatabaseCredentialsValidator {
                 require(environment, "spring.flyway.user", "MYSQL_MIGRATION_USER");
                 require(environment, "spring.flyway.password", "MYSQL_MIGRATION_PASSWORD");
             }
-            // Deployment configurations (Compose, Kubernetes) set MYSQL_REQUIRE_MIGRATION_ACCOUNT=true so the
+            // Deployment configurations (Compose) set MYSQL_REQUIRE_MIGRATION_ACCOUNT=true so the
             // runtime-account fallback can never silently take over schema changes.
             if (Boolean.parseBoolean(String.valueOf(environment.getProperty("MYSQL_REQUIRE_MIGRATION_ACCOUNT", "false")).trim())) {
                 requireExplicit(environment, "MYSQL_MIGRATION_USER");

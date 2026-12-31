@@ -26,7 +26,7 @@ def migration_problems(root):
 
 def kafka_problems(root):
     """Every file that starts a broker must name the same version as production Compose."""
-    files = [root / "docker-compose.yml", *root.glob("docker-compose.*.yml"), *root.glob("k8s/**/*.yaml"),
+    files = [root / "docker-compose.yml", *root.glob("docker-compose.*.yml"),
              *root.glob(".github/workflows/*.yml"), *root.glob("*/src/test/java/**/*.java")]
     versions = {}
     for path in files:
