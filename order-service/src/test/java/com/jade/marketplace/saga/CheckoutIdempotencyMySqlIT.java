@@ -102,7 +102,9 @@ class CheckoutIdempotencyMySqlIT {
         assertThat(calls.stream().map(CompletableFuture::join).distinct()).hasSize(1);
         assertThat(reads).hasValue(1);
         assertThat(count("orders", "buyer_id = ?", buyer)).isEqualTo(1);
-        assertThat(count("shipping_addresses", "user_id = ?", buyer)).isEqualTo(1);
+        // the order's own copy and the address book entry, once each
+        assertThat(count("shipping_addresses", "user_id = ? AND saved = FALSE", buyer)).isEqualTo(1);
+        assertThat(count("shipping_addresses", "user_id = ? AND saved = TRUE", buyer)).isEqualTo(1);
         assertThat(count("outbox_events", "dedup_key = ?", "order-placed:" + calls.get(0).join())).isEqualTo(1);
         assertThat(jdbc(h.order).queryForObject("SELECT payload FROM outbox_events WHERE dedup_key = ?", String.class,
                 "order-placed:" + calls.get(0).join()))

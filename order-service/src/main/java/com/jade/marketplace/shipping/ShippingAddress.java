@@ -1,6 +1,9 @@
 package com.jade.marketplace.shipping;
 
 import java.time.LocalDateTime;
+import java.util.Objects;
+
+import org.hibernate.annotations.DynamicUpdate;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -9,8 +12,14 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
+/**
+ * A row is either an entry in a buyer's address book ({@code saved}), which the buyer may change, or the address of
+ * orders, which never changes.
+ */
 @Entity
 @Table(name = "shipping_addresses")
+// an edit and a change of default running together must each write only their own columns
+@DynamicUpdate
 public class ShippingAddress {
 
     @Id
@@ -148,5 +157,20 @@ public class ShippingAddress {
 
     public LocalDateTime getCreatedAt() {
         return createdAt;
+    }
+
+    /** The same address as another row: an order's (neither saved nor default) or an address book entry. */
+    ShippingAddress copy(boolean saved, boolean isDefault) {
+        ShippingAddress copy = new ShippingAddress(userId, recipientName, street, city, state, postalCode, country,
+                phone, saved, isDefault);
+        copy.createdAt = createdAt;
+        return copy;
+    }
+
+    boolean sameAddressAs(ShippingAddress other) {
+        return Objects.equals(recipientName, other.recipientName) && Objects.equals(street, other.street)
+                && Objects.equals(city, other.city) && Objects.equals(state, other.state)
+                && Objects.equals(postalCode, other.postalCode) && Objects.equals(country, other.country)
+                && Objects.equals(phone, other.phone);
     }
 }

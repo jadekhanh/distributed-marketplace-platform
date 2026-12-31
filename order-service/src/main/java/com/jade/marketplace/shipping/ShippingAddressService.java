@@ -6,12 +6,12 @@ import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
 
 import com.jade.marketplace.exception.ResourceNotFoundException;
-import com.jade.marketplace.exception.ValidationException;
 import com.jade.marketplace.order.OrderRepository;
 import com.jade.marketplace.security.AuthenticatedUser;
 import com.jade.marketplace.user.UserService;
 
-import jakarta.transaction.Transactional;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ShippingAddressService {
@@ -30,16 +30,14 @@ public class ShippingAddressService {
     }
 
     /**
-     * Creates a shipping address snapshot used when the buyer places an order
+     * Creates the address of a new order, a row of its own that nothing edits afterwards. With saveAddress the
+     * address also goes into the buyer's address book, unless an identical entry is already there.
      */
     @Transactional
     public ShippingAddress createAddressForCheckout(PlaceOrderRequest request) {
         AuthenticatedUser user = userService.getCurrentUser();
 
-        boolean saved = request.saveAddress();
-        boolean isDefault = saved && !shippingAddressRepository.existsByUserIdAndSavedTrueAndIsDefaultTrue(user.getId());
-
-        ShippingAddress shippingAddress = new ShippingAddress(
+        ShippingAddress forOrder = new ShippingAddress(
                 user.getId(),
                 request.recipientName(),
                 request.street(),
@@ -48,10 +46,33 @@ public class ShippingAddressService {
                 request.postalCode(),
                 request.country(),
                 request.phone(),
-                saved,
-                isDefault);
+                false,
+                false);
 
-        return shippingAddressRepository.save(shippingAddress);
+        if (request.saveAddress()) {
+            addToAddressBook(forOrder);
+        }
+        return shippingAddressRepository.save(forOrder);
+    }
+
+    private void addToAddressBook(ShippingAddress address) {
+        List<ShippingAddress> saved = shippingAddressRepository
+                .findByUserIdAndSavedTrueOrderByCreatedAtDesc(address.getUserId());
+        if (saved.stream().noneMatch(address::sameAddressAs)) {
+            boolean first = saved.stream().noneMatch(ShippingAddress::isDefault);
+            shippingAddressRepository.save(address.copy(true, first));
+        }
+    }
+
+    /**
+     * Orders placed before checkout copied the address point at the address book's own row. Move them to a copy before
+     * that row is changed or deleted. The caller holds the row lock.
+     */
+    private void keepForOrders(ShippingAddress address) {
+        if (orderRepository.existsByShippingAddress_Id(address.getId())) {
+            ShippingAddress copy = shippingAddressRepository.save(address.copy(false, false));
+            orderRepository.moveOrdersToAddress(address, copy);
+        }
     }
 
     /**
@@ -65,9 +86,10 @@ public class ShippingAddressService {
     /**
      * Updates a saved shipping address owned by the current user
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ShippingAddress updateShippingAddress(@NonNull Long id, UpdateShippingAddressRequest request) {
-        ShippingAddress shippingAddress = findOwnedSavedAddress(id);
+        ShippingAddress shippingAddress = lockOwnedSavedAddress(id);
+        keepForOrders(shippingAddress);
 
         if (request.recipientName() != null && !request.recipientName().isBlank()) {
             shippingAddress.setRecipientName(request.recipientName());
@@ -95,15 +117,12 @@ public class ShippingAddressService {
     }
 
     /**
-     * Deletes a saved address unless it is already attached to an order
+     * Deletes a saved address. Orders placed with it keep their copy.
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public boolean deleteShippingAddress(@NonNull Long id) {
-        ShippingAddress shippingAddress = findOwnedSavedAddress(id);
-
-        if (orderRepository.existsByShippingAddress_Id(id)) {
-            throw new ValidationException("Cannot delete an address that is attached to an order");
-        }
+        ShippingAddress shippingAddress = lockOwnedSavedAddress(id);
+        keepForOrders(shippingAddress);
 
         boolean wasDefault = shippingAddress.isDefault();
         Long userId = shippingAddress.getUserId();
@@ -148,6 +167,15 @@ public class ShippingAddressService {
     private ShippingAddress findOwnedSavedAddress(Long id) {
         AuthenticatedUser user = userService.getCurrentUser();
         return shippingAddressRepository.findByIdAndUserIdAndSavedTrue(id, user.getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Saved shipping address cannot be found: " + id));
+                .orElseThrow(() -> notFound(id));
+    }
+
+    private ShippingAddress lockOwnedSavedAddress(Long id) {
+        AuthenticatedUser user = userService.getCurrentUser();
+        return shippingAddressRepository.findSavedForUpdate(id, user.getId()).orElseThrow(() -> notFound(id));
+    }
+
+    private static ResourceNotFoundException notFound(Long id) {
+        return new ResourceNotFoundException("Saved shipping address cannot be found: " + id);
     }
 }

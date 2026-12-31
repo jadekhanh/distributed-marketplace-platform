@@ -10,8 +10,11 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+
+import com.jade.marketplace.shipping.ShippingAddress;
 
 import jakarta.persistence.LockModeType;
 
@@ -43,6 +46,11 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
 
     // Returns true if this shipping address is used in any order
     boolean existsByShippingAddress_Id(Long shippingAddressId);
+
+    /** Moves every order at {@code from} to {@code to}, a copy of it. */
+    @Modifying
+    @Query("update Order o set o.shippingAddress = :to where o.shippingAddress = :from")
+    void moveOrdersToAddress(@Param("from") ShippingAddress from, @Param("to") ShippingAddress to);
 
     // Returns this seller's orders, newest first
     @Query("SELECT DISTINCT o FROM Order o JOIN FETCH o.items i "
