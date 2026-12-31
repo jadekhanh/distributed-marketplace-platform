@@ -12,6 +12,11 @@ type Order {
   buyer: User!
   items: [OrderItem!]!
   status: OrderStatus
+  """
+  The signed-in seller's own progress (PENDING, SHIPPED or DELIVERED), in markOrderShipped and markOrderDelivered
+  responses only; null elsewhere. status is the whole order's.
+  """
+  fulfillmentStatus: String
   totalAmount: Float!
   shippingAddress: ShippingAddress
   createdAt: String!

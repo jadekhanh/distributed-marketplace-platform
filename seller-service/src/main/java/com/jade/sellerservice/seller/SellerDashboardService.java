@@ -37,7 +37,9 @@ public class SellerDashboardService {
 
         BigDecimal totalRevenue = calculateSellerRevenue(orders, sellerProfileId);
         long pendingFulfillmentCount = orders.stream()
-                .filter(order -> "CONFIRMED".equals(order.status()))
+                // a multi-seller order stays CONFIRMED after this seller has shipped their part
+                .filter(order -> "CONFIRMED".equals(order.status())
+                        && (order.fulfillmentStatus() == null || "PENDING".equals(order.fulfillmentStatus())))
                 .count();
 
         return new SellerDashboard(orders, products, totalRevenue, orders.size(), pendingFulfillmentCount);

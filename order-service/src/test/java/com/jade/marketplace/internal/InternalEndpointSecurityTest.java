@@ -59,6 +59,7 @@ class InternalEndpointSecurityTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean OrderRepository orderRepository;
+    @MockitoBean com.jade.marketplace.order.OrderFulfillmentRepository fulfillmentRepository;
 
     record Ep(HttpMethod method, String path, String body, Set<String> callers, String user) {
         @Override

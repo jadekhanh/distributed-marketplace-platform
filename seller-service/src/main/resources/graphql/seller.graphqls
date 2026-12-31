@@ -20,6 +20,8 @@ type SellerOrderItem {
 type SellerOrder {
   id: ID!
   status: String!
+  "This seller's own progress on the order: PENDING, SHIPPED or DELIVERED."
+  fulfillmentStatus: String
   createdAt: String
   items: [SellerOrderItem!]!
 }

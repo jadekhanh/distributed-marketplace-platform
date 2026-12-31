@@ -105,4 +105,12 @@ public class OrderItem {
     public BigDecimal getItemSubtotal() {
         return unitPrice.multiply(BigDecimal.valueOf(quantity));
     }
+
+    /** A detached copy belonging to {@code view}; see {@link Order#viewFor}. */
+    OrderItem copyInto(Order view) {
+        OrderItem copy = new OrderItem(productId, productName, sellerProfileId, quantity, unitPrice);
+        copy.id = id;
+        copy.order = view;
+        return copy;
+    }
 }

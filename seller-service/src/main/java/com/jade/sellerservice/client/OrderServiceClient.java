@@ -69,6 +69,8 @@ public class OrderServiceClient {
     public record SellerOrderDto(
             Long id,
             String status,
+            // this seller's own progress; null from an order-service that does not send it
+            String fulfillmentStatus,
             LocalDateTime createdAt,
             List<SellerOrderItemDto> items) {
     }

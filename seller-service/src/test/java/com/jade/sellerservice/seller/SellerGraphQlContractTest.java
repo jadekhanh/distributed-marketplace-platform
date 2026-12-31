@@ -61,15 +61,15 @@ class SellerGraphQlContractTest {
         when(sellerService.getSellerProfile()).thenReturn(profile(3, 77));
         var mine = new SellerOrderItemDto(10L, "Plush", 3L, 2, new BigDecimal("5.50"));
         var other = new SellerOrderItemDto(11L, "Other", 99L, 1, new BigDecimal("100.00"));
-        var confirmed = new SellerOrderDto(1L, "CONFIRMED", LocalDateTime.of(2030, 1, 2, 3, 4, 5), List.of(mine, other));
-        var pending = new SellerOrderDto(2L, "PENDING", null, List.of(mine));
+        var confirmed = new SellerOrderDto(1L, "CONFIRMED", "PENDING", LocalDateTime.of(2030, 1, 2, 3, 4, 5), List.of(mine, other));
+        var pending = new SellerOrderDto(2L, "PENDING", "PENDING", null, List.of(mine));
         when(orderClient.getOrdersBySeller(3L)).thenReturn(List.of(confirmed, pending));
         when(catalogClient.getProductsBySeller(3L)).thenReturn(List.of(new ProductSummaryDto(10L, "Plush", new BigDecimal("5.50"), 4)));
 
         graphQl.document("""
                 { sellerDashboard {
                     totalRevenue totalOrders pendingFulfillmentCount
-                    orders { id status createdAt items { productId productName sellerProfileId quantity unitPrice } }
+                    orders { id status fulfillmentStatus createdAt items { productId productName sellerProfileId quantity unitPrice } }
                     products { id name price quantity }
                 } }""")
                 .execute().errors().verify()
@@ -78,6 +78,7 @@ class SellerGraphQlContractTest {
                 .path("sellerDashboard.pendingFulfillmentCount").entity(Integer.class).isEqualTo(1)
                 .path("sellerDashboard.orders[0].id").entity(String.class).isEqualTo("1")
                 .path("sellerDashboard.orders[0].status").entity(String.class).isEqualTo("CONFIRMED")
+                .path("sellerDashboard.orders[0].fulfillmentStatus").entity(String.class).isEqualTo("PENDING")
                 .path("sellerDashboard.orders[0].createdAt").entity(String.class).isEqualTo("2030-01-02T03:04:05")
                 .path("sellerDashboard.orders[0].items[0].productName").entity(String.class).isEqualTo("Plush")
                 .path("sellerDashboard.orders[0].items[0].sellerProfileId").entity(String.class).isEqualTo("3")
@@ -87,5 +88,24 @@ class SellerGraphQlContractTest {
                 .path("sellerDashboard.products[0].id").entity(String.class).isEqualTo("10")
                 .path("sellerDashboard.products[0].price").entity(Double.class).isEqualTo(5.5)
                 .path("sellerDashboard.products[0].quantity").entity(Integer.class).isEqualTo(4);
+    }
+
+    @Test
+    void ordersThisSellerHasAlreadyShippedAreNotPendingFulfilment() {
+        when(sellerService.getSellerProfile()).thenReturn(profile(3, 77));
+        var mine = List.of(new SellerOrderItemDto(10L, "Plush", 3L, 1, new BigDecimal("5.50")));
+        // all CONFIRMED as orders: waiting on this seller, waiting on another seller, and from an older order-service
+        when(orderClient.getOrdersBySeller(3L)).thenReturn(List.of(
+                new SellerOrderDto(1L, "CONFIRMED", "PENDING", null, mine),
+                new SellerOrderDto(2L, "CONFIRMED", "SHIPPED", null, mine),
+                new SellerOrderDto(3L, "CONFIRMED", null, null, mine)));
+        when(catalogClient.getProductsBySeller(3L)).thenReturn(List.of());
+
+        graphQl.document("{ sellerDashboard { totalRevenue pendingFulfillmentCount orders { fulfillmentStatus } } }")
+                .execute().errors().verify()
+                .path("sellerDashboard.pendingFulfillmentCount").entity(Integer.class).isEqualTo(2)
+                .path("sellerDashboard.totalRevenue").entity(Double.class).isEqualTo(16.5)
+                .path("sellerDashboard.orders[1].fulfillmentStatus").entity(String.class).isEqualTo("SHIPPED")
+                .path("sellerDashboard.orders[2].fulfillmentStatus").valueIsNull();
     }
 }

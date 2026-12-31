@@ -67,7 +67,7 @@ class OrderTransactionBoundaryTest {
     private final SellerServiceClient seller = mock(SellerServiceClient.class);
     private final OrderRepository orders = mock(OrderRepository.class);
     private final UserService users = mock(UserService.class);
-    private final OrderService service = new OrderService(requests, orders, cart, users, seller,
+    private final OrderService service = new OrderService(requests, orders, mock(OrderFulfillmentRepository.class), cart, users, seller,
             mock(ShippingAddressService.class), mock(NotificationServiceClient.class),
             mock(OrderEventProducer.class), inventory, transactions);
 

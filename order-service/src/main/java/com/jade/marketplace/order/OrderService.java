@@ -3,6 +3,9 @@ package com.jade.marketplace.order;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.PlatformTransactionManager;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -13,6 +16,7 @@ import java.util.Objects;
 import org.springframework.data.domain.Sort;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.hibernate.Hibernate;
 
@@ -50,6 +54,7 @@ import com.jade.marketplace.user.UserService;
 public class OrderService {
 
     private final OrderRepository orderRepository;
+    private final OrderFulfillmentRepository fulfillments;
     private final CartServiceClient cartServiceClient;
     private final UserService userService;
     private final SellerServiceClient sellerServiceClient;
@@ -68,6 +73,7 @@ public class OrderService {
     public OrderService(
             CheckoutRequestRepository checkoutRequests,
             OrderRepository orderRepository,
+            OrderFulfillmentRepository fulfillments,
             CartServiceClient cartServiceClient,
             UserService userService,
             SellerServiceClient sellerServiceClient,
@@ -78,6 +84,7 @@ public class OrderService {
             PlatformTransactionManager transactionManager) {
         this.checkoutRequests = checkoutRequests;
         this.orderRepository = orderRepository;
+        this.fulfillments = fulfillments;
         this.cartServiceClient = cartServiceClient;
         this.userService = userService;
         this.sellerServiceClient = sellerServiceClient;
@@ -85,6 +92,8 @@ public class OrderService {
         this.orderEventProducer = orderEventProducer;
         this.inventoryServiceClient = inventoryServiceClient;
         this.transactions = new TransactionTemplate(transactionManager);
+        // READ_COMMITTED: what is read after the order lock must include what its previous holder committed
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         // READ_COMMITTED: the waiter of a concurrent request must see the order the first one committed
         this.checkoutTransactions = new TransactionTemplate(transactionManager);
         this.checkoutTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -254,6 +263,9 @@ public class OrderService {
         }
 
         Order savedOrder = orderRepository.save(order);
+        fulfillments.saveAll(sellersOf(savedOrder).stream()
+                .map(seller -> new OrderFulfillment(savedOrder.getId(), seller, FulfillmentStatus.PENDING))
+                .toList());
         // outbox insert, same transaction. cart-service removes the ordered quantities when it receives the event,
         // so a failed checkout never touches the cart and anything added since this snapshot stays in it.
         publishOrderPlacedEvent(savedOrder, cart.items());
@@ -265,13 +277,17 @@ public class OrderService {
     /**
      * Cancels an order owned by the current user and publishes ORDER_CANCELLED
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Order cancelOrder(@NonNull Long orderId) {
         Order order = lockOrder(orderId);
         requireBuyerOrAdmin(order);
 
         if (!OrderStatusValidator.canCancel(order.getStatus())) {
             throw new ValidationException("Order cannot be cancelled in status: " + order.getStatus());
+        }
+        // a multi-seller order stays CONFIRMED until the last seller ships, but what has left cannot be cancelled
+        if (fulfillments.existsByOrderIdAndStatusNot(orderId, FulfillmentStatus.PENDING)) {
+            throw new ValidationException("Order cannot be cancelled after a seller has shipped");
         }
 
         order.setStatus(OrderStatus.CANCELLED);
@@ -282,45 +298,89 @@ public class OrderService {
     }
 
     /**
-     * Marks an order as shipped and notifies the buyer
+     * Marks the current seller's lines as shipped. The order becomes SHIPPED, and the buyer is told, once every
+     * seller in it has shipped.
      */
     public Order markOrderShipped(@NonNull Long orderId) {
-        // remote call before the transaction, so no connection or lock waits for seller-service
-        SellerProfileDto seller = sellerServiceClient.getMySellerProfile();
-        return transactions.execute(tx -> {
-            Order order = lockOrder(orderId);
-            validateSellerOwnsOrder(order, seller);
-            OrderStatusValidator.validateCanShip(order.getStatus());
-
-            order.setStatus(OrderStatus.SHIPPED);
-            Order savedOrder = orderRepository.save(order);
-
-            orderEventProducer.publishOrderShipped(
-                    new OrderShippedEvent(savedOrder.getId(), savedOrder.getBuyerId()));
-
-            return loaded(savedOrder);
-        });
+        return fulfil(orderId, FulfillmentStatus.SHIPPED);
     }
 
     /**
-     * Marks an order as delivered and notifies the buyer
+     * Marks the current seller's lines as delivered. The order becomes DELIVERED, and the buyer is told, once every
+     * seller in it has delivered.
      */
     public Order markOrderDelivered(@NonNull Long orderId) {
+        return fulfil(orderId, FulfillmentStatus.DELIVERED);
+    }
+
+    /**
+     * Every fulfilment change and every cancellation takes the order row lock first and nothing else, so sellers of
+     * one order and a cancelling buyer are applied one after another.
+     */
+    private Order fulfil(Long orderId, FulfillmentStatus target) {
         // remote call before the transaction, so no connection or lock waits for seller-service
         SellerProfileDto seller = sellerServiceClient.getMySellerProfile();
         return transactions.execute(tx -> {
             Order order = lockOrder(orderId);
             validateSellerOwnsOrder(order, seller);
-            OrderStatusValidator.validateCanDeliver(order.getStatus());
+            if (target == FulfillmentStatus.SHIPPED) {
+                OrderStatusValidator.validateCanShip(order.getStatus());
+            } else if (order.getStatus() != OrderStatus.CONFIRMED && order.getStatus() != OrderStatus.SHIPPED) {
+                OrderStatusValidator.validateCanDeliver(order.getStatus());
+            }
 
-            order.setStatus(OrderStatus.DELIVERED);
+            Map<Long, OrderFulfillment> bySeller = fulfillmentsOf(order);
+            OrderFulfillment own = bySeller.get(seller.id());
+            if (target == FulfillmentStatus.SHIPPED) {
+                if (own.getStatus() != FulfillmentStatus.PENDING) {
+                    throw new ValidationException("Your items in this order have already been shipped");
+                }
+                own.ship();
+            } else {
+                if (own.getStatus() == FulfillmentStatus.DELIVERED) {
+                    throw new ValidationException("Your items in this order have already been delivered");
+                }
+                if (own.getStatus() == FulfillmentStatus.PENDING) {
+                    throw new ValidationException("Only SHIPPED orders can be marked as DELIVERED");
+                }
+                own.deliver();
+            }
+            fulfillments.saveAll(bySeller.values());
+            advance(order, bySeller.values());
             Order savedOrder = orderRepository.save(order);
 
-            orderEventProducer.publishOrderDelivered(
-                    new OrderDeliveredEvent(savedOrder.getId(), savedOrder.getBuyerId()));
-
-            return loaded(savedOrder);
+            return loaded(savedOrder).viewFor(seller.id(), own.getStatus());
         });
+    }
+
+    /** One row per seller in the order, creating any that an older release did not write. */
+    private Map<Long, OrderFulfillment> fulfillmentsOf(Order order) {
+        Map<Long, OrderFulfillment> bySeller = new LinkedHashMap<>();
+        fulfillments.findByOrderId(order.getId()).forEach(row -> bySeller.put(row.getSellerProfileId(), row));
+        for (Long sellerId : sellersOf(order)) {
+            bySeller.computeIfAbsent(sellerId,
+                    id -> new OrderFulfillment(order.getId(), id, FulfillmentStatus.PENDING))
+                    .reconcile(order.getStatus());
+        }
+        return bySeller;
+    }
+
+    private static List<Long> sellersOf(Order order) {
+        return order.getItems().stream().map(OrderItem::getSellerProfileId).distinct().toList();
+    }
+
+    /** Moves the order as far as all its sellers have got, publishing each step once. */
+    private void advance(Order order, Collection<OrderFulfillment> parts) {
+        if (order.getStatus() == OrderStatus.CONFIRMED
+                && parts.stream().allMatch(part -> part.getStatus() != FulfillmentStatus.PENDING)) {
+            order.setStatus(OrderStatus.SHIPPED);
+            orderEventProducer.publishOrderShipped(new OrderShippedEvent(order.getId(), order.getBuyerId()));
+        }
+        if (order.getStatus() == OrderStatus.SHIPPED
+                && parts.stream().allMatch(part -> part.getStatus() == FulfillmentStatus.DELIVERED)) {
+            order.setStatus(OrderStatus.DELIVERED);
+            orderEventProducer.publishOrderDelivered(new OrderDeliveredEvent(order.getId(), order.getBuyerId()));
+        }
     }
 
     /**

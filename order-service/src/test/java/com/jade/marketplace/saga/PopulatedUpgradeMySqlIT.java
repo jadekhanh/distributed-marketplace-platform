@@ -42,7 +42,7 @@ import com.jade.marketplace.user.Role;
 class PopulatedUpgradeMySqlIT {
 
     private static final List<String> SERVICES = List.of("order", "inventory", "payment", "cart");
-    private static final Map<String, String> NEW_VERSIONS = Map.of("order", "4", "inventory", "3", "payment", "3",
+    private static final Map<String, String> NEW_VERSIONS = Map.of("order", "5", "inventory", "3", "payment", "3",
             "cart", "3");
     private static final Map<String, String> PASSWORDS = new LinkedHashMap<>();
 

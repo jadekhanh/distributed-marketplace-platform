@@ -51,7 +51,8 @@ class OrderOwnershipTest {
 
     @BeforeEach
     void setUp() {
-        orderService = new OrderService(mock(com.jade.marketplace.order.idempotency.CheckoutRequestRepository.class), orderRepository, mock(CartServiceClient.class), userService, sellerClient,
+        orderService = new OrderService(mock(com.jade.marketplace.order.idempotency.CheckoutRequestRepository.class), orderRepository,
+                mock(OrderFulfillmentRepository.class), mock(CartServiceClient.class), userService, sellerClient,
                 mock(ShippingAddressService.class), mock(NotificationServiceClient.class), producer,
                 mock(InventoryServiceClient.class), mock(org.springframework.transaction.PlatformTransactionManager.class));
         paymentService = new PaymentService(paymentClient, orderService);
