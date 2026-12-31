@@ -78,6 +78,8 @@ class SellerEligibilityIT {
     private static final long OTHER_SELLER = 2;
     /** What seller-service says about the signed-in caller (/internal/sellers/me). */
     private static volatile Seller me = Seller.ACTIVE;
+    /** How inventory-service answers a request to record stock; ACTIVE accepts it. */
+    private static volatile Seller inventory = Seller.ACTIVE;
 
     @Autowired MockMvc mvc;
     @Autowired ProductRepository products;
@@ -110,6 +112,7 @@ class SellerEligibilityIT {
         categories.deleteAll();
         SELLERS.clear();
         me = Seller.ACTIVE;
+        inventory = Seller.ACTIVE;
         SELLERS.put(GOOD_SELLER, Seller.ACTIVE);
         SELLERS.put(OTHER_SELLER, Seller.ACTIVE);
         Category category = categories.save(new Category("Plushies", "Soft things"));
@@ -246,6 +249,22 @@ class SellerEligibilityIT {
         assertThat(categories.existsByName("Unknown")).isFalse();
     }
 
+    // ---- a product exists only with its stock ----
+
+    @ParameterizedTest
+    @EnumSource(value = Seller.class, names = { "SERVER_ERROR", "REFUSED", "SLOW" })
+    void aProductWhoseStockCannotBeRecordedIsNotCreatedAndTheNameStaysFree(Seller failure) throws Exception {
+        inventory = failure;
+
+        assertThat(graphql(createProduct(), seller()).has("errors")).isTrue();
+        assertThat(products.count()).isEqualTo(2);
+
+        inventory = Seller.ACTIVE;
+        JsonNode retried = graphql(createProduct(), seller());
+        assertThat(retried.has("errors")).as(retried.toString()).isFalse();
+        assertThat(products.count()).isEqualTo(3);
+    }
+
     // ---- helpers ----
 
     private static String createCategory(String name) {
@@ -363,6 +382,19 @@ class SellerEligibilityIT {
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, body.length);
                 exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.createContext("/internal/inventory", exchange -> {
+                Seller state = inventory;
+                if (state == Seller.SLOW) {
+                    try {
+                        Thread.sleep(2_500);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                exchange.sendResponseHeaders(state == Seller.SERVER_ERROR ? 500 : state == Seller.REFUSED ? 401 : 201,
+                        -1);
                 exchange.close();
             });
             server.start();

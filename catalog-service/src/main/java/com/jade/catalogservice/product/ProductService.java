@@ -244,8 +244,12 @@ public class ProductService {
     }
 
     /**
-     * Creates a product for the current seller and initializes inventory stock
+     * Creates a product for the current seller and initializes inventory stock. The product is committed only once
+     * inventory-service has accepted the stock, so a failure leaves nothing behind and the same name can be used
+     * again. If inventory recorded the stock and the answer was lost, its row is for an id that is never reused
+     * (MySQL does not hand out a rolled-back id again), so nothing is deleted on an unknown outcome.
      */
+    @Transactional
     public Product createProduct(CreateProductRequest request) {
         var sellerProfile = sellerServiceClient.getMySellerProfile();
         ensureSellerIsActive(sellerProfile);
@@ -259,7 +263,7 @@ public class ProductService {
 
         Product savedProduct = productRepository.save(product);
         inventoryServiceClient.createInventory(savedProduct.getId(), request.quantity());
-        productCacheService.removeProduct(savedProduct.getId());
+        evictAfterCommit(savedProduct.getId());
         return savedProduct;
     }
 
