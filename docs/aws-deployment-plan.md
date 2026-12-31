@@ -1,7 +1,8 @@
 # AWS deployment plan
 
-> **Status (2026-12-29): Releases 1 and 2 published, nothing deployed.** See the table below for what is real.
-> This is a temporary educational portfolio deployment, not a continuously hosted production application.
+> **Historical design record.** Written before the 2026-12-30 demonstration; statements below that something has not run describe that earlier time. What actually ran is in [aws-demo-evidence.md](aws-demo-evidence.md). All AWS resources it created were removed afterwards.
+
+> The status table below is as of 2026-12-29. This was a temporary educational portfolio deployment, not a continuously hosted production application.
 
 | Item | State |
 |---|---|

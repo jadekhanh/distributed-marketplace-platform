@@ -1,8 +1,9 @@
 # Deployment, rollback and rehearsal (Task 22A)
 
+> **Historical design record.** Written before the 2026-12-30 demonstration; statements below that something has not run describe that earlier time. What actually ran is in [aws-demo-evidence.md](aws-demo-evidence.md). All AWS resources it created were removed afterwards.
+
 How a release gets onto the instance, how it is replaced and taken back, and how all of it is rehearsed on GitHub first.
-**Implemented and tested on a development machine; the rehearsal has not run, Release 3 does not exist and nothing has
-run on AWS.** Infrastructure: [aws-ec2-infrastructure.md](aws-ec2-infrastructure.md). Entry point:
+Infrastructure: [aws-ec2-infrastructure.md](aws-ec2-infrastructure.md). Entry point:
 [aws-https-proxy.md](aws-https-proxy.md).
 
 ## 1. Pieces

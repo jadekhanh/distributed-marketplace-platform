@@ -1,7 +1,8 @@
 # AWS runtime access: S3, credentials, secrets, roles
 
-Preparation for the two-hour demonstration deployment (Task 19B). **Nothing described here exists in AWS yet**, except
-the existing bucket, which is unchanged. Region `us-east-2`. `ACCOUNT_ID` is a placeholder in every policy file.
+> **Historical design record.** Written before the 2026-12-30 demonstration; statements below that something has not run describe that earlier time. What actually ran is in [aws-demo-evidence.md](aws-demo-evidence.md). All AWS resources it created were removed afterwards.
+
+Preparation for the two-hour demonstration deployment (Task 19B). Region `us-east-2`. `ACCOUNT_ID` is a placeholder in every policy file.
 
 ## 1. Existing bucket
 

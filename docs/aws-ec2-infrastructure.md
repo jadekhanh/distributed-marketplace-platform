@@ -1,6 +1,8 @@
 # EC2 host, network and automatic termination (Task 20)
 
-**Nothing here exists in AWS.** No security group, instance, schedule or role has been created. Region `us-east-2`.
+> **Historical design record.** Written before the 2026-12-30 demonstration; statements below that something has not run describe that earlier time. What actually ran is in [aws-demo-evidence.md](aws-demo-evidence.md). All AWS resources it created were removed afterwards.
+
+Region `us-east-2`.
 
 | Label | Means |
 |---|---|

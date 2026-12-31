@@ -1,7 +1,9 @@
 # HTTPS entry point (Task 21)
 
+> **Historical design record.** Written before the 2026-12-30 demonstration; statements below that something has not run describe that earlier time. What actually ran is in [aws-demo-evidence.md](aws-demo-evidence.md). All AWS resources it created were removed afterwards.
+
 nginx in front of the Compose stack, a certificate for the instance's IP address, and what neither of them protects
-against. Implemented and tested on a development machine with stand-in upstreams; **never run on AWS**, and no
+against. Tested with stand-in upstreams; no public
 certificate has been requested from any certificate authority.
 
 | File | Role |
