@@ -124,10 +124,6 @@ public class MarketplaceFlowIntegrationTest {
         // whe cartServiceClient.getMyCart() is called, return the fake cart above
         when(cartServiceClient.getMyCart()).thenReturn(cart);
 
-        // after checkout, order-service calls cartServiceClient.clearMyCart() to clear
-        // the cart
-        doNothing().when(cartServiceClient).clearMyCart();
-
         // during placeOrder, order-service checks stock via inventory service
         // this stub skips real validation and always succeeds for any product id and
         // quantity

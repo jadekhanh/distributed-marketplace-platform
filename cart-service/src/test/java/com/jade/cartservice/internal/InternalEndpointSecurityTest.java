@@ -71,8 +71,7 @@ class InternalEndpointSecurityTest {
 
     static Stream<Ep> endpoints() {
         return Stream.of(
-                new Ep(HttpMethod.GET, "/internal/carts/me", null, Set.of("order-service"), "ANY"),
-                new Ep(HttpMethod.DELETE, "/internal/carts/me", null, Set.of("order-service"), "ANY")
+                new Ep(HttpMethod.GET, "/internal/carts/me", null, Set.of("order-service"), "ANY")
         );
     }
 

@@ -57,19 +57,6 @@ public class CartServiceClient {
     }
 
     /**
-     * Empties the current user's cart after a successful checkout
-     */
-    public void clearMyCart() {
-        // send DELETE request to cart-service
-        webClient.delete()
-                .uri("/internal/carts/me") // internal endpoint to clear current user's cart
-                .headers(headers -> applyAuth(headers)) // forward JWT from current request
-                .retrieve() // execute request and read response status
-                .toBodilessEntity() // ignore response body
-                .block(); // wait for HTTP call to finish
-    }
-
-    /**
      * Copies the Authorization header from the current request into the outbound
      * HTTP call
      */

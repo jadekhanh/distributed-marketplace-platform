@@ -10,8 +10,6 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import java.math.BigDecimal;
 import java.util.List;
 
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -24,7 +22,7 @@ import com.jade.cartservice.client.CatalogServiceClient;
 /**
  * REST controller — maps HTTP requests to Java methods and returns JSON
  * responses
- * This internal controller lets order-service read and clear a buyer's cart at
+ * This internal controller lets order-service read a buyer's cart at
  * checkout via CartServiceClient without going through the public cart GraphQL
  * API
  */
@@ -55,19 +53,6 @@ public class InternalCartController {
                 .map(item -> item.unitPrice().multiply(BigDecimal.valueOf(item.quantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return new CartResponse(items, total);
-    }
-
-    /**
-     * Removes all items from the current user's cart after a successful order
-     */
-    @DeleteMapping("/me")
-    @PreAuthorize("hasAuthority('SERVICE_order-service')" + " and " + InternalAuthorization.END_USER)
-    public ResponseEntity<Void> clearMyCart() {
-        cartService.removeAllFromCart();
-
-        // Returns a 204 No Content (success, nothing to return) response with an empty
-        // body
-        return ResponseEntity.noContent().build();
     }
 
     /**
