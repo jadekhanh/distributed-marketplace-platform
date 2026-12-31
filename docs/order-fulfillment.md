@@ -7,6 +7,17 @@ Each seller in an order has a row in `order_fulfillments` (`PENDING`, `SHIPPED`,
 The order becomes `SHIPPED` when every seller has shipped and `DELIVERED` when every seller has delivered. Once any
 seller has shipped, the order cannot be cancelled.
 
+## What a seller is told
+
+`markOrderShipped` and `markOrderDelivered` return `SellerFulfillment`: the order's id and status, the seller's own
+status, items and subtotal, and the shipping address. It has no path to `Order`, so the buyer's account and other
+sellers' items and totals cannot be selected. `findById` and `findAllOrders` are unchanged, for the buyer and admins.
+
+This **breaks the previous response type**, which was `Order`. `id`, `status`, `items { quantity unitPrice product }`
+and the address fields are selected as before. `buyer`, `totalAmount` (now `subtotal`, own items only), `createdAt`,
+`items { id order }` and the address's `id`, `saved`, `isDefault` and `createdAt` are refused, before anything is
+shipped. Releases 2 and 3 still answer with `Order`, including the buyer's account.
+
 ## Upgrade
 
 `V5__create_order_fulfillments.sql` adds the table and backfills it from each order's status. Which seller actually

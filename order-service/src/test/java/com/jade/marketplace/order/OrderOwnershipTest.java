@@ -148,7 +148,7 @@ class OrderOwnershipTest {
         order.setStatus(OrderStatus.CONFIRMED);
         actingAs(50L, Role.SELLER);
         when(sellerClient.getMySellerProfile()).thenReturn(new SellerProfileDto(5L, 50L, "Owner", true));
-        assertEquals(OrderStatus.SHIPPED, orderService.markOrderShipped(100L).getStatus());
+        assertEquals(OrderStatus.SHIPPED, orderService.markOrderShipped(100L).status());
     }
 
     /** Closing or deactivating a store stops new sales only: its existing orders stay the owner's to fulfil. */
@@ -158,8 +158,8 @@ class OrderOwnershipTest {
         actingAs(50L, Role.SELLER);
         when(sellerClient.getMySellerProfile()).thenReturn(new SellerProfileDto(5L, 50L, "Owner", false));
 
-        assertEquals(OrderStatus.SHIPPED, orderService.markOrderShipped(100L).getStatus());
-        assertEquals(OrderStatus.DELIVERED, orderService.markOrderDelivered(100L).getStatus());
+        assertEquals(OrderStatus.SHIPPED, orderService.markOrderShipped(100L).status());
+        assertEquals(OrderStatus.DELIVERED, orderService.markOrderDelivered(100L).status());
     }
 
     // ---- payments reached through the order service ----

@@ -20,7 +20,6 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
-import jakarta.persistence.Transient;
 
 @Entity
 @Table(name = "orders")
@@ -85,34 +84,6 @@ public class Order {
 
     public Long getBuyerId() {
         return buyerId;
-    }
-
-    /** The viewing seller's own progress; only a {@link #viewFor seller's view} has it. */
-    @Transient
-    private FulfillmentStatus fulfillmentStatus;
-
-    public FulfillmentStatus getFulfillmentStatus() {
-        return fulfillmentStatus;
-    }
-
-    /**
-     * This order as one seller may see it: their own lines, and a total of those lines only. The copy is for a
-     * response and is never saved. For an order with a single seller it equals the order.
-     */
-    Order viewFor(Long sellerProfileId, FulfillmentStatus progress) {
-        Order view = new Order();
-        view.id = id;
-        view.buyerId = buyerId;
-        view.status = status;
-        view.createdAt = createdAt;
-        view.shippingAddress = shippingAddress;
-        view.fulfillmentStatus = progress;
-        items.stream().filter(item -> item.getSellerProfileId().equals(sellerProfileId))
-                .forEach(item -> view.items.add(item.copyInto(view)));
-        view.totalAmount = view.items.size() == items.size() ? totalAmount
-                : view.items.stream().map(item -> item.getUnitPrice().multiply(BigDecimal.valueOf(item.getQuantity())))
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
-        return view;
     }
 
     public List<OrderItem> getItems() {

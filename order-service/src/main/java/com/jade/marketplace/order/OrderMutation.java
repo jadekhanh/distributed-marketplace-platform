@@ -47,7 +47,7 @@ public class OrderMutation {
      */
     @MutationMapping
     @PreAuthorize("hasRole('SELLER')")
-    public Order markOrderShipped(@Argument Long id) {
+    public SellerFulfillment markOrderShipped(@Argument Long id) {
         return orderService.markOrderShipped(id);
     }
 
@@ -56,7 +56,7 @@ public class OrderMutation {
      */
     @MutationMapping
     @PreAuthorize("hasRole('SELLER')")
-    public Order markOrderDelivered(@Argument Long id) {
+    public SellerFulfillment markOrderDelivered(@Argument Long id) {
         return orderService.markOrderDelivered(id);
     }
 }

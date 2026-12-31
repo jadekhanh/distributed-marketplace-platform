@@ -12,11 +12,6 @@ type Order {
   buyer: User!
   items: [OrderItem!]!
   status: OrderStatus
-  """
-  The signed-in seller's own progress (PENDING, SHIPPED or DELIVERED), in markOrderShipped and markOrderDelivered
-  responses only; null elsewhere. status is the whole order's.
-  """
-  fulfillmentStatus: String
   totalAmount: Float!
   shippingAddress: ShippingAddress
   createdAt: String!
@@ -28,6 +23,39 @@ type OrderItem {
   product: Product!
   quantity: Int!
   unitPrice: Float!
+}
+
+"""
+A seller's own part of an order, and where to send it. Deliberately has no way back to Order: nothing about the
+buyer's account or other sellers.
+"""
+type SellerFulfillment {
+  "The order's id."
+  id: ID!
+  "The whole order's status."
+  status: OrderStatus!
+  "This seller's own progress: PENDING, SHIPPED or DELIVERED."
+  fulfillmentStatus: String!
+  items: [SellerFulfillmentItem!]!
+  "The total of this seller's items only."
+  subtotal: Float!
+  shippingAddress: SellerShippingAddress
+}
+
+type SellerFulfillmentItem {
+  quantity: Int!
+  unitPrice: Float!
+  product: Product!
+}
+
+type SellerShippingAddress {
+  recipientName: String!
+  street: String!
+  city: String!
+  state: String!
+  postalCode: String!
+  country: String!
+  phone: String
 }
 
 extend type Query {
@@ -42,6 +70,6 @@ extend type Mutation {
   """
   placeOrder(request: PlaceOrderRequest!, idempotencyKey: String!): Order!
   cancelOrder(id: ID!): Order!
-  markOrderShipped(id: ID!): Order!
-  markOrderDelivered(id: ID!): Order!
+  markOrderShipped(id: ID!): SellerFulfillment!
+  markOrderDelivered(id: ID!): SellerFulfillment!
 }

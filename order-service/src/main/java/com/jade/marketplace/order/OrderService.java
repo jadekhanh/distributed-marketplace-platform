@@ -301,7 +301,7 @@ public class OrderService {
      * Marks the current seller's lines as shipped. The order becomes SHIPPED, and the buyer is told, once every
      * seller in it has shipped.
      */
-    public Order markOrderShipped(@NonNull Long orderId) {
+    public SellerFulfillment markOrderShipped(@NonNull Long orderId) {
         return fulfil(orderId, FulfillmentStatus.SHIPPED);
     }
 
@@ -309,7 +309,7 @@ public class OrderService {
      * Marks the current seller's lines as delivered. The order becomes DELIVERED, and the buyer is told, once every
      * seller in it has delivered.
      */
-    public Order markOrderDelivered(@NonNull Long orderId) {
+    public SellerFulfillment markOrderDelivered(@NonNull Long orderId) {
         return fulfil(orderId, FulfillmentStatus.DELIVERED);
     }
 
@@ -317,7 +317,7 @@ public class OrderService {
      * Every fulfilment change and every cancellation takes the order row lock first and nothing else, so sellers of
      * one order and a cancelling buyer are applied one after another.
      */
-    private Order fulfil(Long orderId, FulfillmentStatus target) {
+    private SellerFulfillment fulfil(Long orderId, FulfillmentStatus target) {
         // remote call before the transaction, so no connection or lock waits for seller-service
         SellerProfileDto seller = sellerServiceClient.getMySellerProfile();
         return transactions.execute(tx -> {
@@ -349,7 +349,7 @@ public class OrderService {
             advance(order, bySeller.values());
             Order savedOrder = orderRepository.save(order);
 
-            return loaded(savedOrder).viewFor(seller.id(), own.getStatus());
+            return SellerFulfillment.of(savedOrder, seller.id(), own.getStatus());
         });
     }
 
