@@ -38,7 +38,7 @@ public class CategoryMutation {
      */
     @MutationMapping
     @PreAuthorize("hasRole('ADMIN')")
-    public Category updateCategory(@Argument Long id, @Argument UpdateCategoryRequest request) {
+    public Category updateCategory(@Argument Long id, @Argument @Valid UpdateCategoryRequest request) {
         return categoryService.updateCategory(id, request);
     }
 

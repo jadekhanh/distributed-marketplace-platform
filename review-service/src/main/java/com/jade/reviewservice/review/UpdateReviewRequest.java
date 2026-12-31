@@ -1,5 +1,6 @@
 package com.jade.reviewservice.review;
 
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -16,6 +17,7 @@ public record UpdateReviewRequest (
     @Max(value = 5, message = "Rating must be at most 5")
     Integer rating,
 
+    @Size(max = 2000, message = "Comment can only have at most 2000 characters")
     String comment
 
 ) {

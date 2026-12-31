@@ -99,6 +99,12 @@
         </dependency>
 
         <dependency><groupId>org.springframework.kafka</groupId><artifactId>spring-kafka</artifactId></dependency>
+        <!-- Test-only: constraints and their migration are checked on a real MySQL 8.4 -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
     <build>
         <plugins>
@@ -108,6 +114,30 @@
                 <configuration>
                     <classifier>exec</classifier>
                 </configuration>
+            </plugin>
+            <!--
+                Integration tests: *IT classes (real MySQL via Testcontainers; Docker required).
+                Run by `mvn verify`, never by `mvn test`. Version is managed by Spring Boot.
+                Surefire keeps running *Test classes only, so no class executes twice.
+                failIfNoTests makes verify fail if no *IT class is discovered in this module.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <includes>
+                        <include>**/*IT.java</include>
+                    </includes>
+                    <failIfNoTests>true</failIfNoTests>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

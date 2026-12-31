@@ -76,6 +76,17 @@ class ReviewGraphQlHttpSecurityTest {
         return body.hasNonNull("errors") && "Access Denied".equals(body.get("errors").get(0).get("message").asText());
     }
 
+    /** The limits are enforced at the mutation, not only declared on the request. */
+    @Test
+    void anOutOfRangeRatingNeverReachesTheService() throws Exception {
+        for (int rating : new int[] { 0, 6 }) {
+            JsonNode body = post("mutation { createReview(request: {productId: 1, rating: " + rating + "}) { id } }",
+                    token("BUYER"));
+            assertTrue(body.hasNonNull("errors"), body.toString());
+        }
+        org.mockito.Mockito.verifyNoInteractions(reviewService);
+    }
+
     @Test
     void anonymousCannotWriteReviews() throws Exception {
         for (String q : List.of("mutation { createReview(request: {productId: 30, rating: 5, comment: \"x\"}) { id } }",

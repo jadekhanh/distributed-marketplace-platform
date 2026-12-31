@@ -13,7 +13,7 @@ public record CreateSellerProfileRequest (
     String storeName,
 
     @NotBlank(message = "Store description is required")
-    @Size(max = 1000, message = "Store description can only have at most 1000 characters")
+    @Size(max = 500, message = "Store description can only have at most 500 characters")
     String description
     
 ) {

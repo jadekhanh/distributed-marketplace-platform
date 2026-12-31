@@ -1,5 +1,6 @@
 package com.jade.catalogservice.category;
 
+import jakarta.validation.constraints.Size;
 /**
  * Data required inside request to update category
  * 
@@ -8,9 +9,11 @@ package com.jade.catalogservice.category;
 public record UpdateCategoryRequest(
 
     // this field can be optional
+    @Size(max = 255, message = "Category name can only have at most 255 characters")
     String name,
 
     // this field can be optional
+    @Size(max = 500, message = "Category description can only have at most 500 characters")
     String description
 ) {
 }

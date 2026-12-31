@@ -49,7 +49,7 @@ public class Product {
     @Column(nullable = false, unique = true)
     private String name;
 
-    @Column(nullable = false, length = 1000)
+    @Column(nullable = false, length = 500)
     private String description;
 
     @Column(nullable = false, precision = 10, scale = 2)

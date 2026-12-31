@@ -1,5 +1,7 @@
 package com.jade.catalogservice.product;
 
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.util.List;
 
@@ -15,13 +17,16 @@ import jakarta.validation.constraints.NotNull;
 public record CreateProductRequest (
 
     @NotBlank(message = "Product name is required")
+    @Size(max = 255, message = "Product name can only have at most 255 characters")
     String name,
 
     @NotBlank(message = "Product description is required")
+    @Size(max = 500, message = "Product description can only have at most 500 characters")
     String description,
 
     @NotNull(message = "Product price is required")
     @DecimalMin(value = "0.01", message = "Product price must be greater than 0")
+    @DecimalMax(value = "99999999.99", message = "Product price is too large")
     BigDecimal price,
 
     @NotNull(message = "Product quantity is required")
@@ -32,7 +37,7 @@ public record CreateProductRequest (
     Long categoryId,
 
     @NotEmpty(message = "Product image URL is required")
-    List<String> url
+    List<@Size(max = 500, message = "Image URL can only have at most 500 characters") String> url
 
 ) {
     

@@ -2,6 +2,7 @@ package com.jade.reviewservice.review;
 
 import java.util.List;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import com.jade.marketplace.shared.kafka.events.ReviewCreatedEvent;
@@ -58,11 +59,17 @@ public class ReviewService {
         var product = catalogServiceClient.getProduct(request.productId());
 
         if (reviewRepository.existsByProductIdAndUserId(product.id(), userId)) {
-            throw new ValidationException("User already leaves review for this product with id: " + product.id());
+            throw alreadyReviewed(product.id());
         }
 
         Review review = new Review(userId, product.id(), request.rating(), request.comment());
-        Review savedReview = reviewRepository.save(review);
+        Review savedReview;
+        try {
+            savedReview = reviewRepository.saveAndFlush(review);
+        } catch (DataIntegrityViolationException raced) {
+            // a second request passed the check above before the first committed; the unique key decides
+            throw alreadyReviewed(product.id());
+        }
 
         var sellerProfile = sellerServiceClient.getSellerProfile(product.sellerProfileId());
         reviewEventProducer.publishReviewCreated(new ReviewCreatedEvent(
@@ -74,6 +81,10 @@ public class ReviewService {
                 request.rating()));
 
         return savedReview;
+    }
+
+    private static ValidationException alreadyReviewed(Long productId) {
+        return new ValidationException("User already leaves review for this product with id: " + productId);
     }
 
     /**
