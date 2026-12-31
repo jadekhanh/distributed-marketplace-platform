@@ -38,7 +38,10 @@ public record SellerFulfillment(
         BigDecimal subtotal = own.stream()
                 .map(item -> item.unitPrice().multiply(BigDecimal.valueOf(item.quantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        ShippingAddress to = order.getShippingAddress();
+        // the address is for delivering: not before the order is confirmed, not once delivered or cancelled
+        boolean toDeliver = (order.getStatus() == OrderStatus.CONFIRMED || order.getStatus() == OrderStatus.SHIPPED)
+                && progress != FulfillmentStatus.DELIVERED;
+        ShippingAddress to = toDeliver ? order.getShippingAddress() : null;
         return new SellerFulfillment(order.getId(), order.getStatus(), progress.name(), own, subtotal,
                 to == null ? null : new Address(to.getRecipientName(), to.getStreet(), to.getCity(), to.getState(),
                         to.getPostalCode(), to.getCountry(), to.getPhone()));

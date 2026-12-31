@@ -39,6 +39,9 @@ type SellerFulfillment {
   items: [SellerFulfillmentItem!]!
   "The total of this seller's items only."
   subtotal: Float!
+  """
+  Only while the order is CONFIRMED or SHIPPED and this seller has not delivered; null otherwise.
+  """
   shippingAddress: SellerShippingAddress
 }
 
@@ -61,6 +64,8 @@ type SellerShippingAddress {
 extend type Query {
   findById(id: ID!): Order!
   findAllOrders: [Order!]!
+  "The signed-in seller's own part of an order. An order with nothing of theirs is reported as not found."
+  sellerFulfillment(id: ID!): SellerFulfillment!
 }
 
 extend type Mutation {

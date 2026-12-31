@@ -229,7 +229,7 @@ class ShippingAddressIntegrityMySqlIT {
                 refusal);
         assertThat(savedStreets(OTHER)).isEmpty();
         assertRefused(query("{ findById(id: " + order + ") { shippingAddress { street } } }", OTHER, "BUYER"),
-                "You do not have permission to view order with id: " + order);
+                "Cannot find order by its id: " + order);
 
         assertThat(savedStreets(BUYER)).containsExactly("1 Old Street");
         assertThat(rows()).isEqualTo(1);

@@ -26,7 +26,7 @@ import com.jade.marketplace.client.PaymentDto;
 import com.jade.marketplace.client.PaymentServiceClient;
 import com.jade.marketplace.client.SellerProfileDto;
 import com.jade.marketplace.client.SellerServiceClient;
-import com.jade.marketplace.exception.ForbiddenException;
+import com.jade.marketplace.exception.ResourceNotFoundException;
 import com.jade.marketplace.kafka.producer.OrderEventProducer;
 import com.jade.marketplace.payment.PaymentService;
 import com.jade.marketplace.security.AuthenticatedUser;
@@ -79,13 +79,13 @@ class OrderOwnershipTest {
     @Test
     void otherBuyerCannotReadSomeoneElsesOrder() {
         actingAs(2L, Role.BUYER);
-        assertThrows(ForbiddenException.class, () -> orderService.findByIdForCurrentUser(100L));
+        assertThrows(ResourceNotFoundException.class, () -> orderService.findByIdForCurrentUser(100L));
     }
 
     @Test
     void sellerWhoIsNotTheBuyerCannotReadItThroughTheBuyerQuery() {
         actingAs(9L, Role.SELLER);
-        assertThrows(ForbiddenException.class, () -> orderService.findByIdForCurrentUser(100L));
+        assertThrows(ResourceNotFoundException.class, () -> orderService.findByIdForCurrentUser(100L));
     }
 
     @Test
@@ -114,7 +114,7 @@ class OrderOwnershipTest {
     @Test
     void otherBuyerCannotCancelAndNothingIsPublished() {
         actingAs(2L, Role.BUYER);
-        assertThrows(ForbiddenException.class, () -> orderService.cancelOrder(100L));
+        assertThrows(ResourceNotFoundException.class, () -> orderService.cancelOrder(100L));
         assertEquals(OrderStatus.PENDING, order.getStatus());
         verify(orderRepository, never()).save(any());
         verifyNoInteractions(producer);
@@ -134,9 +134,9 @@ class OrderOwnershipTest {
         actingAs(60L, Role.SELLER);
         when(sellerClient.getMySellerProfile()).thenReturn(new SellerProfileDto(6L, 60L, "Other", true));
 
-        assertThrows(ForbiddenException.class, () -> orderService.markOrderShipped(100L));
+        assertThrows(ResourceNotFoundException.class, () -> orderService.markOrderShipped(100L));
         order.setStatus(OrderStatus.SHIPPED);
-        assertThrows(ForbiddenException.class, () -> orderService.markOrderDelivered(100L));
+        assertThrows(ResourceNotFoundException.class, () -> orderService.markOrderDelivered(100L));
 
         assertEquals(OrderStatus.SHIPPED, order.getStatus());
         verify(orderRepository, never()).save(any());
@@ -173,13 +173,13 @@ class OrderOwnershipTest {
     void strangerCannotReadAnotherBuyersPaymentById() {
         actingAs(2L, Role.BUYER);
         when(paymentClient.getPayment(500L)).thenReturn(payment());
-        assertThrows(ForbiddenException.class, () -> paymentService.findByIdForCurrentUser(500L));
+        assertThrows(ResourceNotFoundException.class, () -> paymentService.findByIdForCurrentUser(500L));
     }
 
     @Test
     void strangerCannotReadAnotherBuyersPaymentByOrder() {
         actingAs(2L, Role.BUYER);
-        assertThrows(ForbiddenException.class, () -> paymentService.findByOrderIdForCurrentUser(100L));
+        assertThrows(ResourceNotFoundException.class, () -> paymentService.findByOrderIdForCurrentUser(100L));
         verifyNoInteractions(paymentClient); // the payment is not even requested for a non-owner
     }
 

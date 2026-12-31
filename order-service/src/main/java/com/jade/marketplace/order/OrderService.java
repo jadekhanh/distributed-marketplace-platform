@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 import java.util.List;
 import java.util.Objects;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Sort;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
@@ -27,7 +29,6 @@ import com.jade.marketplace.client.InventoryServiceClient;
 import com.jade.marketplace.client.NotificationServiceClient;
 import com.jade.marketplace.client.SellerProfileDto;
 import com.jade.marketplace.client.SellerServiceClient;
-import com.jade.marketplace.exception.ForbiddenException;
 import com.jade.marketplace.exception.OrderProcessingException;
 import com.jade.marketplace.exception.ResourceNotFoundException;
 import com.jade.marketplace.exception.ValidationException;
@@ -53,6 +54,8 @@ import com.jade.marketplace.user.UserService;
 @Service
 public class OrderService {
 
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
+
     private final OrderRepository orderRepository;
     private final OrderFulfillmentRepository fulfillments;
     private final CartServiceClient cartServiceClient;
@@ -67,6 +70,7 @@ public class OrderService {
     private final CheckoutRequestRepository checkoutRequests;
 
     private final TransactionTemplate transactions;
+    private final TransactionTemplate reads;
     private final TransactionTemplate checkoutTransactions;
     private final KeyedLocks checkoutLocks = new KeyedLocks();
 
@@ -94,6 +98,10 @@ public class OrderService {
         this.transactions = new TransactionTemplate(transactionManager);
         // READ_COMMITTED: what is read after the order lock must include what its previous holder committed
         this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        // one snapshot, so status, progress and address agree with each other
+        this.reads = new TransactionTemplate(transactionManager);
+        this.reads.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.reads.setReadOnly(true);
         // READ_COMMITTED: the waiter of a concurrent request must see the order the first one committed
         this.checkoutTransactions = new TransactionTemplate(transactionManager);
         this.checkoutTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -108,11 +116,11 @@ public class OrderService {
     }
 
     /**
-     * Returns an order, with its items and address, only if the current user is the buyer or an admin
+     * Returns an order, with its items and address, only if the current user is the buyer or an admin. To anyone else
+     * it does not exist.
      */
     public Order findByIdForCurrentUser(@NonNull Long id) {
-        Order order = orderRepository.findWithDetailsById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Cannot find order by its id: " + id));
+        Order order = orderRepository.findWithDetailsById(id).orElseThrow(() -> notFound(id));
         requireBuyerOrAdmin(order);
         return order;
     }
@@ -120,13 +128,19 @@ public class OrderService {
     private void requireBuyerOrAdmin(Order order) {
         AuthenticatedUser user = userService.getCurrentUser();
         if (!user.getRoles().contains(Role.ADMIN) && !order.getBuyerId().equals(user.getId())) {
-            throw new ForbiddenException("You do not have permission to view order with id: " + order.getId());
+            // ids only; the caller is told the same as for an order that does not exist
+            log.info("Order {} refused to user {}: not its buyer", order.getId(), user.getId());
+            throw notFound(order.getId());
         }
     }
 
+    /** One answer for a missing order and for someone else's, so order ids cannot be probed. */
+    private static ResourceNotFoundException notFound(Long orderId) {
+        return new ResourceNotFoundException("Cannot find order by its id: " + orderId);
+    }
+
     private Order lockOrder(@NonNull Long id) {
-        return orderRepository.findByIdForUpdate(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Cannot find order by its id: " + id));
+        return orderRepository.findByIdForUpdate(id).orElseThrow(() -> notFound(id));
     }
 
     /**
@@ -353,6 +367,24 @@ public class OrderService {
         });
     }
 
+    /**
+     * The current seller's own part of an order, without changing anything. Closed sellers keep this for the orders
+     * they still have to fulfil.
+     */
+    public SellerFulfillment sellerFulfillment(@NonNull Long orderId) {
+        SellerProfileDto seller = sellerServiceClient.getMySellerProfile();
+        return reads.execute(tx -> {
+            Order order = orderRepository.findWithDetailsById(orderId).orElseThrow(() -> notFound(orderId));
+            validateSellerOwnsOrder(order, seller);
+            FulfillmentStatus recorded = fulfillments.findByOrderId(orderId).stream()
+                    .filter(row -> row.getSellerProfileId().equals(seller.id()))
+                    .map(OrderFulfillment::getStatus)
+                    .findFirst()
+                    .orElse(null);
+            return SellerFulfillment.of(order, seller.id(), FulfillmentStatus.of(recorded, order.getStatus()));
+        });
+    }
+
     /** One row per seller in the order, creating any that an older release did not write. */
     private Map<Long, OrderFulfillment> fulfillmentsOf(Order order) {
         Map<Long, OrderFulfillment> bySeller = new LinkedHashMap<>();
@@ -391,7 +423,9 @@ public class OrderService {
                 .anyMatch(item -> item.getSellerProfileId().equals(sellerProfile.id()));
 
         if (!ownsItem) {
-            throw new ForbiddenException("Seller does not own any products in order with id: " + order.getId());
+            log.info("Order {} refused to seller profile {}: none of its items are theirs", order.getId(),
+                    sellerProfile.id());
+            throw notFound(order.getId());
         }
     }
 }

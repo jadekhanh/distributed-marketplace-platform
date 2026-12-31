@@ -32,6 +32,15 @@ public class OrderQuery {
     }
 
     /**
+     * The current seller's own part of an order, readable before shipping it
+     */
+    @QueryMapping
+    @PreAuthorize("hasRole('SELLER')")
+    public SellerFulfillment sellerFulfillment(@Argument Long id) {
+        return orderService.sellerFulfillment(id);
+    }
+
+    /**
      * Returns current user's order history
      */
     @QueryMapping

@@ -33,6 +33,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -217,7 +218,7 @@ class OrderFulfillmentMySqlIT {
     void onlyASellerInTheOrderCanMoveItAndOnlyInSequence() throws Exception {
         long order = order("CONFIRMED", A, B);
 
-        String notTheirs = "Seller does not own any products in order with id: " + order;
+        String notTheirs = "Cannot find order by its id: " + order;
         assertRefused(ship(order, STRANGER), notTheirs);
         assertRefused(deliver(order, STRANGER), notTheirs);
         for (String role : List.of("BUYER", "ADMIN")) {
@@ -339,6 +340,12 @@ class OrderFulfillmentMySqlIT {
                 assertThat(field.at("/type/ofType/name").asText()).isEqualTo("SellerFulfillment");
             }
         }
+        JsonNode queries = ok(query("{ __type(name: \"Query\") { fields { name type { ofType { name } } } } }",
+                1000 + A, "SELLER")).at("/__type/fields");
+        assertThat(queries).anySatisfy(field -> {
+            assertThat(field.path("name").asText()).isEqualTo("sellerFulfillment");
+            assertThat(field.at("/type/ofType/name").asText()).isEqualTo("SellerFulfillment");
+        });
         Map<String, Set<String>> reachable = new TreeMap<>();
         collectObjectTypes("SellerFulfillment", reachable);
 
@@ -387,12 +394,15 @@ class OrderFulfillmentMySqlIT {
         long toShip = order("CONFIRMED", A, B);
         long toDeliver = order("SHIPPED", A, B);
 
-        for (String mutation : List.of("markOrderShipped(id: " + toShip + ")",
-                "markOrderDelivered(id: " + toDeliver + ")")) {
+        for (String[] operation : new String[][] { { "mutation", "markOrderShipped(id: " + toShip + ")" },
+                { "mutation", "markOrderDelivered(id: " + toDeliver + ")" },
+                { "query", "sellerFulfillment(id: " + toShip + ")" } }) {
+            String type = operation[0];
+            String field = operation[1];
             // fragments are defined after the operation, so the operation closes before them
-            String document = "mutation { " + mutation + " " + selection + " }";
+            String document = type + " { " + field + " " + selection + " }";
             if (selection.contains(" fragment ")) {
-                document = "mutation { " + mutation + " " + selection.replace(" fragment ", " } fragment ");
+                document = type + " { " + field + " " + selection.replace(" fragment ", " } fragment ");
             }
             JsonNode body = query(document, 1000 + A, "SELLER");
 
@@ -417,7 +427,7 @@ class OrderFulfillmentMySqlIT {
                 + "{ email } } } shippingAddress { saved isDefault } } }";
 
         ok(ship(order, A));
-        assertRefused(query(account, 1000 + A, "SELLER"), "You do not have permission to view order with id: " + order);
+        assertRefused(query(account, 1000 + A, "SELLER"), "Cannot find order by its id: " + order);
         assertThat(BUYER_LOOKUPS).hasValue(0); // no seller request asks auth-service about the buyer
 
         for (String[] caller : new String[][] { { "" + BUYER, "BUYER" }, { "" + ADMIN, "ADMIN" } }) {
@@ -502,6 +512,131 @@ class OrderFulfillmentMySqlIT {
         assertThat(fulfillments(order)).containsExactly("5 SHIPPED", "6 PENDING");
         assertThat(events("order-cancelled")).isEmpty();
         assertThat(events("order-confirmed")).isEmpty();
+    }
+
+    // ---- reading before acting ----
+
+    @Test
+    void aSellerReadsTheirPartAndTheAddressBeforeShippingIt() throws Exception {
+        long order = order("CONFIRMED", A, B, A);
+
+        JsonNode found = ok(read(order, A)).path("sellerFulfillment");
+
+        assertThat(found).isEqualTo(JSON.readTree("""
+                {"id": "%d", "status": "CONFIRMED", "fulfillmentStatus": "PENDING", "subtotal": 20.0,
+                 "lines": [{"quantity": 1, "unitPrice": 10.0, "product": {"id": "%d", "name": "item-5-0",
+                              "price": 10.0}},
+                           {"quantity": 1, "unitPrice": 10.0, "product": {"id": "%d", "name": "item-5-2",
+                              "price": 10.0}}],
+                 "shippingAddress": %s}
+                """.formatted(order, productId(order, "item-5-0"), productId(order, "item-5-2"), address())));
+        JsonNode other = ok(read(order, B)).path("sellerFulfillment");
+        assertThat(other.path("subtotal").asDouble()).isEqualTo(10.0);
+        assertThat(other.toString()).contains("item-6-1").doesNotContain("item-5");
+
+        long single = order("CONFIRMED", A, A);
+        assertThat(ok(read(single, A)).at("/sellerFulfillment/subtotal").asDouble()).isEqualTo(20.0);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "PENDING,PENDING,false", "PROCESSING,PENDING,false", "CONFIRMED,PENDING,true",
+            "SHIPPED,SHIPPED,true", "DELIVERED,DELIVERED,false", "CANCELLED,PENDING,false" })
+    void theAddressIsShownOnlyWhileThereIsSomethingToDeliver(String status, String progress, boolean shown)
+            throws Exception {
+        long order = order(status, A, B);
+
+        JsonNode found = ok(read(order, A)).path("sellerFulfillment");
+
+        assertThat(found.path("status").asText()).isEqualTo(status);
+        assertThat(found.path("fulfillmentStatus").asText()).isEqualTo(progress);
+        assertThat(found.path("lines")).hasSize(1); // the history stays
+        assertThat(found.path("subtotal").asDouble()).isEqualTo(10.0);
+        assertThat(found.path("shippingAddress").isNull()).isEqualTo(!shown);
+    }
+
+    @Test
+    void theAddressGoesWhenThatSellerHasDeliveredInTheQueryAndTheResponsesAlike() throws Exception {
+        long order = order("CONFIRMED", A, B);
+
+        JsonNode shipped = ok(query("mutation { markOrderShipped(id: " + order + ") " + SELLER_FIELDS, 1000 + A,
+                "SELLER")).path("markOrderShipped");
+        assertThat(shipped.path("shippingAddress").isNull()).isFalse();
+        assertThat(ok(read(order, A)).path("sellerFulfillment")).isEqualTo(shipped);
+
+        JsonNode delivered = ok(query("mutation { markOrderDelivered(id: " + order + ") " + SELLER_FIELDS, 1000 + A,
+                "SELLER")).path("markOrderDelivered");
+        assertThat(delivered.path("shippingAddress").isNull()).isTrue();
+        assertThat(ok(read(order, A)).path("sellerFulfillment")).isEqualTo(delivered);
+        // the other seller still has to send theirs
+        assertThat(ok(read(order, B)).at("/sellerFulfillment/shippingAddress").isNull()).isFalse();
+    }
+
+    @Test
+    void aClosedSellerCanStillReadWhatTheyHaveToSend() throws Exception {
+        long order = order("CONFIRMED", A, B);
+        CLOSED.add(A);
+
+        assertThat(ok(read(order, A)).at("/sellerFulfillment/shippingAddress").isNull()).isFalse();
+    }
+
+    @Test
+    void readingChangesNothingAndAsksNothingAboutTheBuyer() throws Exception {
+        long order = order("CONFIRMED", A, B);
+        long old = order("SHIPPED", A, B);
+        jdbc.update("DELETE FROM order_fulfillments WHERE order_id = ?", old);
+
+        assertThat(ok(read(old, A)).at("/sellerFulfillment/fulfillmentStatus").asText()).isEqualTo("SHIPPED");
+        ok(read(order, A));
+
+        assertThat(fulfillments(old)).isEmpty(); // not filled in by a read
+        assertThat(fulfillments(order)).containsExactly("5 PENDING", "6 PENDING");
+        assertThat(status(order)).isEqualTo("CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM outbox_events", Integer.class)).isZero();
+        assertThat(BUYER_LOOKUPS).hasValue(0);
+    }
+
+    @Test
+    void buyersAdminsAndStrangersToTheSystemAreNotSellers() throws Exception {
+        long order = order("CONFIRMED", A, B);
+        String document = "{ sellerFulfillment(id: " + order + ") { id } }";
+
+        assertRefused(query(document, BUYER, "BUYER"), "Access Denied");
+        assertRefused(query(document, ADMIN, "ADMIN"), "Access Denied");
+        HttpResponse<String> anonymous = http.send(HttpRequest
+                .newBuilder(URI.create("http://127.0.0.1:" + port + "/graphql"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("query", document))))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(anonymous.body()).doesNotContain("sellerFulfillment\":{");
+        assertThat(anonymous.statusCode() != 200 || JSON.readTree(anonymous.body()).has("errors")).isTrue();
+    }
+
+    /** Someone else's order and no order at all must not be told apart, by any operation that takes an order id. */
+    @Test
+    void anotherPartysOrderAnswersExactlyLikeAMissingOne() throws Exception {
+        long order = order("CONFIRMED", A, B);
+        long missing = order + 1000;
+        Object[][] operations = {
+                { "{ sellerFulfillment(id: %d) { id } }", 1000 + STRANGER, "SELLER" },
+                { "mutation { markOrderShipped(id: %d) { id } }", 1000 + STRANGER, "SELLER" },
+                { "mutation { markOrderDelivered(id: %d) { id } }", 1000 + STRANGER, "SELLER" },
+                { "{ findById(id: %d) { id } }", 1000 + A, "SELLER" },
+                { "mutation { cancelOrder(id: %d) { id } }", 1000 + A, "SELLER" },
+                { "{ paymentByOrder(orderId: %d) { id } }", 1000 + A, "SELLER" } };
+
+        for (Object[] operation : operations) {
+            JsonNode theirs = query(((String) operation[0]).formatted(order), (long) operation[1],
+                    (String) operation[2]);
+            JsonNode none = query(((String) operation[0]).formatted(missing), (long) operation[1],
+                    (String) operation[2]);
+
+            assertRefused(theirs, "Cannot find order by its id: " + order);
+            assertThat(theirs.toString().replace(String.valueOf(order), "N"))
+                    .isEqualTo(none.toString().replace(String.valueOf(missing), "N"));
+        }
+        assertThat(status(order)).isEqualTo("CONFIRMED");
+        assertThat(fulfillments(order)).containsExactly("5 PENDING", "6 PENDING");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM outbox_events", Integer.class)).isZero();
     }
 
     // ---- creation and older data ----
@@ -703,6 +838,11 @@ class OrderFulfillmentMySqlIT {
 
     private static String payload(long order) {
         return "{\"orderId\":" + order + ",\"buyerId\":" + BUYER + "}";
+    }
+
+    private JsonNode read(long order, long seller) throws Exception {
+        return query("{ sellerFulfillment(id: " + order + ") " + SELLER_FIELDS, 1000 + seller,
+                "SELLER");
     }
 
     private JsonNode ship(long order, long seller) throws Exception {

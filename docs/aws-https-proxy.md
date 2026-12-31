@@ -72,7 +72,7 @@ decides per operation, from the JWT that the proxy passes through unchanged.
 | auth | `register`, `login` (ADMIN cannot be self-registered) | `me` | |
 | catalog | `categories`, `category`, `product`, `products`, `productsByCategory`, `productsBySeller`, `searchProducts` | | SELLER: `createProduct`, `updateProduct`, `deleteProduct`, image upload; ADMIN or SELLER: `createCategory`; ADMIN: `updateCategory`, `deleteCategory` |
 | cart | | `getCart`, `getCartTotal`, `addToCart`, `updateCart`, `removeFromCart`, `removeAllFromCart` | |
-| order | | `findById`, `findAllOrders`, `payment`, `paymentByOrder`, saved shipping addresses (four operations) | BUYER or SELLER: `placeOrder`, `cancelOrder`; SELLER: `markOrderShipped`, `markOrderDelivered`; ADMIN: `failedPayments` |
+| order | | `findById`, `findAllOrders`, `payment`, `paymentByOrder`, saved shipping addresses (four operations) | BUYER or SELLER: `placeOrder`, `cancelOrder`; SELLER: `sellerFulfillment`, `markOrderShipped`, `markOrderDelivered`; ADMIN: `failedPayments` |
 | seller | `seller`, `sellers` | `createSellerProfile` | SELLER: `mySellerProfile`, `sellerDashboard`, `updateMySellerProfile`, `deleteMySellerProfile`; ADMIN: `deactivateSeller` |
 | review | `review`, `reviewsByProduct` | `createReview`, `updateReview`, `deleteReview` | ADMIN: `moderateDeleteReview` |
 | notification | | `findAllNotifications`, `findAllUnreadNotifications`, `markAsRead`, `markAllAsRead` | |

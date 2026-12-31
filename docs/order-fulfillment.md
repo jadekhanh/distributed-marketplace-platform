@@ -9,8 +9,15 @@ seller has shipped, the order cannot be cancelled.
 
 ## What a seller is told
 
-`markOrderShipped` and `markOrderDelivered` return `SellerFulfillment`: the order's id and status, the seller's own
-status, items and subtotal, and the shipping address. It has no path to `Order`, so the buyer's account and other
+`sellerFulfillment(id)`, `markOrderShipped` and `markOrderDelivered` return `SellerFulfillment`: the order's id and
+status, the seller's own status, items and subtotal, and the shipping address. The query is how a seller learns where
+to send an order before marking it shipped; it changes nothing.
+
+The address is present only while the order is `CONFIRMED` or `SHIPPED` and the seller has not delivered their part.
+Nothing is given while payment is pending, after cancellation or after delivery.
+
+To anyone who may not see an order, every operation that takes its id answers as for one that does not exist
+(`Cannot find order by its id`). That includes `findById`, `cancelOrder` and `paymentByOrder`. It has no path to `Order`, so the buyer's account and other
 sellers' items and totals cannot be selected. `findById` and `findAllOrders` are unchanged, for the buyer and admins.
 
 This **breaks the previous response type**, which was `Order`. `id`, `status`, `items { quantity unitPrice product }`

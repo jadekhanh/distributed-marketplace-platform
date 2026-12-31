@@ -171,7 +171,7 @@ class OrderHistoryMySqlIT {
         long alices = order(ALICE, "PENDING", 1, line(30, "Bear", 5, 1, "10.00"));
         String one = "{ findById(id: " + alices + ") { items { product { name } } } }";
 
-        assertRefused(query(one, BOB, "BUYER"), "You do not have permission to view order with id: " + alices);
+        assertRefused(query(one, BOB, "BUYER"), "Cannot find order by its id: " + alices);
         assertThat(ok(query("{ findAllOrders { id } }", BOB, "BUYER")).path("findAllOrders")).isEmpty();
         assertRefused(query("{ findById(id: 999999) { id } }", ALICE, "BUYER"),
                 "Cannot find order by its id: 999999");
