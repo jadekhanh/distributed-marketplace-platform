@@ -86,11 +86,9 @@ public class ServiceToServiceHttpIntegrationTest {
     void inventoryStillRefusesInsufficientStockForAnAuthenticatedService() {
         InventoryServiceClient client = new InventoryServiceClient(WebClient.builder(), orderTokens,
                 services.inventoryBaseUrl());
-        WebClientResponseException ex = assertThrows(WebClientResponseException.class,
+        // a business rejection (409), not an authentication or authorization failure
+        assertThrows(com.jade.marketplace.exception.ProductOutOfStockException.class,
                 () -> client.validateAvailableStock(1L, 500));
-        // a business rejection, not an authentication or authorization failure
-        assertNotEquals(401, statusOf(ex));
-        assertNotEquals(403, statusOf(ex));
     }
 
     @Test

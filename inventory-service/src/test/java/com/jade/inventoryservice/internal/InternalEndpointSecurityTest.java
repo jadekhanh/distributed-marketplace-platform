@@ -79,6 +79,25 @@ class InternalEndpointSecurityTest {
         );
     }
 
+    /** Callers tell "not enough" and "no such product" apart from a failing service by these statuses. */
+    @Test
+    void stockRefusalsAreNotServerErrors() throws Exception {
+        for (var refusal : java.util.Map.of(
+                new com.jade.inventoryservice.exception.ProductOutOfStockException("x"), 409,
+                new com.jade.inventoryservice.exception.ResourceNotFoundException("x"), 404).entrySet()) {
+            org.mockito.Mockito.doThrow(refusal.getKey()).when(validationService).validateAvailableStock(1L, 1);
+
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .post("/internal/inventory/validate")
+                    .header(com.jade.internalauth.InternalServiceAuthenticationFilter.HEADER,
+                            "Bearer " + serviceToken("cart-service", SELF, "cart-service"))
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .content("{\"productId\":1,\"quantity\":1}"))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status()
+                            .is(refusal.getValue()));
+        }
+    }
+
     // ---- helpers ----
 
     static String key(String service) {

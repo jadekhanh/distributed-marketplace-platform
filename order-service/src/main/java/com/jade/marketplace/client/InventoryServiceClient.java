@@ -6,6 +6,9 @@ import com.jade.internalauth.InternalServiceTokens;
 import com.jade.internalauth.ServiceAuthExchangeFilter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+import com.jade.marketplace.exception.ProductOutOfStockException;
+import com.jade.marketplace.exception.ResourceNotFoundException;
 
 /**
  * HTTP client that calls inventory-service to validate stock during checkout
@@ -38,14 +41,21 @@ public class InventoryServiceClient {
      * Checks that enough stock exists before an order is placed
      */
     public void validateAvailableStock(Long productId, Integer quantity) {
-        // send POST request to inventory-service
-        webClient.post()
-                .uri("/internal/inventory/validate") // internal stock validation endpoint
-                .headers(headers -> applyAuth(headers)) // forward JWT from current request
-                .bodyValue(new ValidateStockRequest(productId, quantity)) // product id and requested quantity
-                .retrieve() // execute request and read response status
-                .toBodilessEntity() // ignore response body
-                .block(); // wait for HTTP call to finish
+        try {
+            // send POST request to inventory-service
+            webClient.post()
+                    .uri("/internal/inventory/validate") // internal stock validation endpoint
+                    .headers(headers -> applyAuth(headers)) // forward JWT from current request
+                    .bodyValue(new ValidateStockRequest(productId, quantity)) // product id and requested quantity
+                    .retrieve() // execute request and read response status
+                    .toBodilessEntity() // ignore response body
+                    .block(); // wait for HTTP call to finish
+        } catch (WebClientResponseException.Conflict e) {
+            // no cause attached: the buyer is told about the stock, not that a service refused a call
+            throw new ProductOutOfStockException("Not enough stock for product id: " + productId);
+        } catch (WebClientResponseException.NotFound e) {
+            throw new ResourceNotFoundException("Product is no longer available: " + productId);
+        }
     }
 
     /**

@@ -3,6 +3,9 @@ package com.jade.inventoryservice.internal;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import com.jade.inventoryservice.exception.ProductOutOfStockException;
+import com.jade.inventoryservice.exception.ResourceNotFoundException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -30,6 +33,17 @@ public class InternalInventoryController {
             InventoryManagementService inventoryManagementService) {
         this.inventoryValidationService = inventoryValidationService;
         this.inventoryManagementService = inventoryManagementService;
+    }
+
+    /** Without this both would reach the caller as 500, the same as inventory-service failing. */
+    @ExceptionHandler(ProductOutOfStockException.class)
+    public ResponseEntity<Void> notEnoughStock() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).build();
+    }
+
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<Void> noStockRecord() {
+        return ResponseEntity.notFound().build();
     }
 
     /**
